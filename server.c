@@ -290,6 +290,80 @@ static void server_handle_leave(SrvServer *server, const unsigned char *packet,
             server->config.max_players);
 }
 
+/* [6][id][index][offset] — загрузка .emf. Сервер сверяет ID с активной
+ * сессией и отдаёт [6][id][index][offset][size][data]: data — ровно
+ * min(1024, size-offset) байт файла без перекодирования. Для
+ * первого отсутствующего индекса (и для любого индекса вне каталога
+ * или 16-й позиции) сервер отвечает offset=0, size=0 без данных:
+ * клиент прекращает загрузку (и игра продолжается без модели). */
+static void server_handle_model(SrvServer *server,
+                                const unsigned char *packet, size_t length,
+                                const SrvEndpoint *from,
+                                const char *endpoint_text, double now) {
+    unsigned char reply[17 + SRV_MODEL_CHUNK_MAX];
+    unsigned char content[SRV_MODEL_CHUNK_MAX];
+    size_t packet_length;
+    uint32_t id;
+    uint32_t index;
+    uint32_t offset;
+    uint32_t size = 0;
+    size_t data_length;
+    SrvPlayer *player;
+    int missing;
+
+    if (!protocol_parse_model_request(packet, length, &id, &index, &offset)) {
+        srv_log(SRV_LOG_DEBUG, "[6] от %s: неверная длина %u, пакет пропущен",
+                endpoint_text, (unsigned)length);
+        return;
+    }
+
+    player = col_find_endpoint(&server->players, from);
+    if (player == NULL) {
+        srv_log(SRV_LOG_DEBUG, "[6] от %s без сессии, пакет пропущен",
+                endpoint_text);
+        return;
+    }
+    if (id != player->id) {
+        srv_log(SRV_LOG_DEBUG, "[6] от %s с чужим id, пакет пропущен",
+                endpoint_text);
+        return;
+    }
+
+    player->last_seen = now;
+
+    /* Индекс вне каталога (или за 16-й позицией) — отсутствующий.
+     * Клиент запрашивает модели по очереди и прекращает загрузку
+     * на первом отсутствующем — ему нужна ровно эта датаграмма. */
+    missing = index >= server->map.models.count;
+
+    if (missing) {
+        data_length = 0;
+        offset = 0;
+        size = 0;
+        packet_length = protocol_build_model_reply(reply, sizeof reply, id,
+                                                   index, offset, size,
+                                                   NULL, 0);
+    } else {
+        data_length = srv_map_model_read(&server->map, index, offset,
+                                         content, sizeof content, &size);
+        packet_length = protocol_build_model_reply(reply, sizeof reply, id,
+                                                   index, offset, size,
+                                                   data_length > 0 ? content : NULL,
+                                                   data_length);
+    }
+
+    if (packet_length == 0) {
+        /* Не должно случиться: буфер заведомо вмещает 17 + 1024 байт. */
+        return;
+    }
+
+    (void)srv_socket_send(server->socket, reply, packet_length, from);
+    srv_log(SRV_LOG_DEBUG, "[6] id=%" PRIu32 " %s: модель %u (%u байт), "
+            "offset %u%s", player->id, player->endpoint_text, index,
+            (unsigned)size, (unsigned)offset,
+            missing ? " (нет модели)" : "");
+}
+
 static void server_handle_datagram(SrvServer *server,
                                    const unsigned char *packet, size_t length,
                                    const SrvEndpoint *from, double now) {
@@ -317,6 +391,10 @@ static void server_handle_datagram(SrvServer *server,
             break;
         case SRV_MSG_LEAVE:
             server_handle_leave(server, packet, length, from, endpoint_text);
+            break;
+        case SRV_MSG_MODEL:
+            server_handle_model(server, packet, length, from, endpoint_text,
+                                now);
             break;
         default:
             /* Случайный UDP-шум или пакеты будущих версий протокола. */
@@ -395,9 +473,12 @@ void server_run(SrvServer *server) {
                 : "(клиент оставляет свою)",
             server->config.max_players, server->config.timeout_seconds);
     if (server->map_loaded) {
-        srv_log(SRV_LOG_INFO, "геометрия карты: %s (%zu кубов), видимость "
-                "игроков по лучу", server->config.map_file,
-                server->map.count);
+        srv_log(SRV_LOG_INFO, "геометрия карты: %s (%zu кубов, %zu моделей), "
+                "видимость игроков по лучу", server->config.map_file,
+                server->map.count, server->map.models.count);
+        if (server->map.models.count > 0) {
+            srv_log(SRV_LOG_INFO, "модели карты отдаются клиентам по [6]");
+        }
     }
     srv_log(SRV_LOG_INFO, "команды: help, status, list, kick <id>, quit");
 

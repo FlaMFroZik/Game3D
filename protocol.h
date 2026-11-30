@@ -20,6 +20,7 @@
 #define SRV_MSG_TRANSFORM  3u
 #define SRV_MSG_PLAYERS    4u
 #define SRV_MSG_LEAVE      5u
+#define SRV_MSG_MODEL      6u
 
 /* Максимальный размер датаграммы — как буфер приёма у клиента. */
 #define SRV_PACKET_MAX     2048
@@ -52,6 +53,11 @@ int protocol_parse_transform(const unsigned char *packet, size_t length,
 int protocol_parse_players_request(const unsigned char *packet, size_t length,
                                    uint32_t *id);
 
+/* [6][id][index][offset] — строго 13 байт. */
+int protocol_parse_model_request(const unsigned char *packet, size_t length,
+                                 uint32_t *id, uint32_t *index,
+                                 uint32_t *offset);
+
 /* ---------- Сборка ответов ---------- */
 
 /* [1][max_players][players][tick][name\0][map\0]. Размер должен быть
@@ -70,6 +76,18 @@ size_t protocol_build_join_full(unsigned char *out);
 
 /* [3] — подтверждение сохранённого состояния. */
 size_t protocol_build_transform_ack(unsigned char *out);
+
+/* [6][id][index][offset][size][data] — ответ на запрос модели. size —
+ * полный размер .emf в байтах (0 — модель нет); data — ровно
+ * min(SRV_MODEL_CHUNK_MAX, size - offset) байт файла, никакой
+ * перекодировки. Возвращает 17 + data_length или 0 (не хватило места). */
+#define SRV_MODEL_CHUNK_MAX 1024u
+#define SRV_MODEL_FILE_MAX  (1024u * 1024u)
+size_t protocol_build_model_reply(unsigned char *out, size_t capacity,
+                                  uint32_t id, uint32_t index,
+                                  uint32_t offset, uint32_t size,
+                                  const unsigned char *data,
+                                  size_t data_length);
 
 /* Последовательная сборка [4]: заголовок, затем записи [x][y][z][lx]
  * [ly][lz], разделённые [0]. Пустой список — просто [4]. */

@@ -158,6 +158,7 @@ static void commands_print_status(SrvServer *server) {
            server->map_loaded
                ? server->config.map_file
                : "(нет: [4] возвращает всех игроков)");
+    printf("модели      %zu\n", server->map.models.count);
     printf("игроки      %d/%d\n", server->players.count,
            server->config.max_players);
     printf("тайм-аут    %.0f с\n", server->config.timeout_seconds);
