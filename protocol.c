@@ -101,6 +101,40 @@ size_t protocol_build_transform_ack(unsigned char *out) {
     return 1;
 }
 
+int protocol_parse_model_request(const unsigned char *packet, size_t length,
+                                 uint32_t *id, uint32_t *index,
+                                 uint32_t *offset) {
+    if (packet == NULL || length != 13 || packet[0] != SRV_MSG_MODEL) {
+        return 0;
+    }
+    *id = protocol_read_u32_be(packet + 1);
+    *index = protocol_read_u32_be(packet + 5);
+    *offset = protocol_read_u32_be(packet + 9);
+    return 1;
+}
+
+size_t protocol_build_model_reply(unsigned char *out, size_t capacity,
+                                  uint32_t id, uint32_t index,
+                                  uint32_t offset, uint32_t size,
+                                  const unsigned char *data,
+                                  size_t data_length) {
+    size_t total;
+
+    if (out == NULL || (data == NULL && data_length > 0)) return 0;
+    total = 17u + data_length;
+    if (capacity < total) return 0;
+
+    out[0] = SRV_MSG_MODEL;
+    protocol_write_u32_be(out + 1, id);
+    protocol_write_u32_be(out + 5, index);
+    protocol_write_u32_be(out + 9, offset);
+    protocol_write_u32_be(out + 13, size);
+    if (data_length > 0) {
+        memcpy(out + 17, data, data_length);
+    }
+    return total;
+}
+
 void protocol_players_list_begin(ProtocolPlayersList *list,
                                  unsigned char *buffer, size_t capacity) {
     list->buffer = buffer;
