@@ -1,51 +1,33 @@
-/* getaddrinfo в glibc при строгом -std=c11 виден только после POSIX feature
- * test macro. Он должен быть задан до любого системного заголовка. */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
-#  define _POSIX_C_SOURCE 200112L
-#endif
-
 #include "network/multiplayer.h"
 
 #include "model/emf.h"
-#include <stdlib.h>
-#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-
-#ifdef _WIN32
-#  include <winsock2.h>
-#  include <ws2tcpip.h>
-#  define MP_SOCKET_INVALID ((uintptr_t)INVALID_SOCKET)
-#  define mp_socket_error() WSAGetLastError()
-#  define MP_WOULD_BLOCK(error) ((error) == WSAEWOULDBLOCK)
-#else
-#  include <arpa/inet.h>
-#  include <fcntl.h>
-#  include <netdb.h>
-#  include <sys/socket.h>
-#  include <unistd.h>
-#  define MP_SOCKET_INVALID ((uintptr_t)-1)
-#  define mp_socket_error() errno
-#  define MP_WOULD_BLOCK(error) ((error) == EAGAIN || (error) == EWOULDBLOCK)
-#endif
 
 /* У UDP нет гарантии доставки, поэтому запрос сведений и вход повторяются
  * несколько раз. На сервере повторный [2] от того же endpoint должен
  * возвращать уже назначенный ID, а не создавать второго игрока. */
-#define MP_RETRY_SECONDS 0.75
-#define MP_MAX_ATTEMPTS  5
+#define MP_RETRY_SECONDS        0.75
+#define MP_MAX_ATTEMPTS         5
 #define MP_PLAYERS_POLL_SECONDS 0.10
 #define MP_DISCOVERY_SECONDS    2.00
 
-#define MP_PACKET_INFO       1u
-#define MP_PACKET_JOIN       2u
-#define MP_PACKET_TRANSFORM  3u
-#define MP_PACKET_PLAYERS    4u
-#define MP_PACKET_LEAVE      5u
-#define MP_PACKET_MODEL      6u
-#define MP_MODEL_CHUNK       1024u
-#define MP_MODEL_SIZE_MAX    (1024u * 1024u)
-#define MP_MODEL_COUNT_MAX   16u
+#define MP_PACKET_INFO          1u
+#define MP_PACKET_JOIN          2u
+#define MP_PACKET_TRANSFORM     3u
+#define MP_PACKET_PLAYERS       4u
+#define MP_PACKET_LEAVE         5u
+#define MP_PACKET_MODEL         6u
+
+#define MP_MODEL_CHUNK          1024u
+#define MP_MODEL_SIZE_MAX       (1024u * 1024u)
+#define MP_MODEL_COUNT_MAX      16u
+
+#define MP_DISCOVERY_PHASE_LAN  0
+#define MP_DISCOVERY_PHASE_FILE 1
+
+/* ---------- Вспомогательные функции клиента ---------- */
 
 static void set_status(MultiplayerClient *client, const char *text) {
     snprintf(client->status, sizeof client->status, "%s", text);
@@ -55,211 +37,10 @@ static void set_browser_status(MultiplayerServerBrowser *browser, const char *te
     snprintf(browser->status, sizeof browser->status, "%s", text);
 }
 
-static void close_socket(MultiplayerClient *client) {
-    if (client->socket_open) {
-#ifdef _WIN32
-        closesocket((SOCKET)client->socket_handle);
-#else
-        close((int)client->socket_handle);
-#endif
-    }
-    client->socket_handle = MP_SOCKET_INVALID;
-    client->socket_open = 0;
-
-#ifdef _WIN32
-    if (client->winsock_started) {
-        WSACleanup();
-        client->winsock_started = 0;
-    }
-#endif
-}
-
-static void close_browser_socket(MultiplayerServerBrowser *browser) {
-    if (browser->socket_open) {
-#ifdef _WIN32
-        closesocket((SOCKET)browser->socket_handle);
-#else
-        close((int)browser->socket_handle);
-#endif
-    }
-    browser->socket_handle = MP_SOCKET_INVALID;
-    browser->socket_open = 0;
-
-#ifdef _WIN32
-    if (browser->winsock_started) {
-        WSACleanup();
-        browser->winsock_started = 0;
-    }
-#endif
-}
-
-static int set_nonblocking(uintptr_t socket_handle) {
-#ifdef _WIN32
-    u_long enabled = 1;
-    return ioctlsocket((SOCKET)socket_handle, FIONBIO, &enabled) == 0;
-#else
-    const int fd = (int)socket_handle;
-    const int flags = fcntl(fd, F_GETFL, 0);
-    if (flags < 0) return 0;
-    return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
-#endif
-}
-
 static int send_packet(MultiplayerClient *client, const unsigned char *packet,
                        size_t length) {
-    if (!client->socket_open) return 0;
-
-#ifdef _WIN32
-    const int sent = send((SOCKET)client->socket_handle, (const char *)packet,
-                          (int)length, 0);
-    if (sent == SOCKET_ERROR || (size_t)sent != length) {
-#else
-    const ssize_t sent = send((int)client->socket_handle, packet, length, 0);
-    if (sent < 0 || (size_t)sent != length) {
-#endif
+    if (!sockg_send(&client->socket, packet, length)) {
         set_status(client, "ОШИБКА ОТПРАВКИ UDP");
-        return 0;
-    }
-    return 1;
-}
-
-static void write_u32_be(unsigned char *out, uint32_t value) {
-    out[0] = (unsigned char)(value >> 24);
-    out[1] = (unsigned char)(value >> 16);
-    out[2] = (unsigned char)(value >> 8);
-    out[3] = (unsigned char)value;
-}
-
-static uint32_t read_u32_be(const unsigned char *in) {
-    return ((uint32_t)in[0] << 24) |
-           ((uint32_t)in[1] << 16) |
-           ((uint32_t)in[2] << 8) |
-           (uint32_t)in[3];
-}
-
-static void write_f32_be(unsigned char *out, float value) {
-    uint32_t bits = 0;
-    memcpy(&bits, &value, sizeof bits);
-    write_u32_be(out, bits);
-}
-
-static float read_f32_be(const unsigned char *in) {
-    const uint32_t bits = read_u32_be(in);
-    float value = 0.0f;
-    memcpy(&value, &bits, sizeof value);
-    return value;
-}
-
-/* Разбирает host:port. IPv6 с портом записывается как [::1]:27015; IPv6 без
- * скобок тоже принимается и получает порт по умолчанию. */
-static int split_endpoint(const char *endpoint, char *host, size_t host_size,
-                          char *port, size_t port_size) {
-    const char *default_port = MULTIPLAYER_DEFAULT_PORT;
-    const char *port_start = default_port;
-    size_t host_length = 0;
-
-    if (!endpoint || endpoint[0] == '\0') return 0;
-
-    if (endpoint[0] == '[') {
-        const char *closing = strchr(endpoint, ']');
-        if (!closing || closing == endpoint + 1) return 0;
-        host_length = (size_t)(closing - endpoint - 1);
-        if (closing[1] != '\0') {
-            if (closing[1] != ':' || closing[2] == '\0') return 0;
-            port_start = closing + 2;
-        }
-        memcpy(host, endpoint + 1, host_length);
-    } else {
-        const char *last_colon = strrchr(endpoint, ':');
-        const char *first_colon = strchr(endpoint, ':');
-        if (last_colon && last_colon == first_colon && last_colon[1] != '\0') {
-            host_length = (size_t)(last_colon - endpoint);
-            port_start = last_colon + 1;
-        } else {
-            host_length = strlen(endpoint);
-        }
-        if (host_length == 0) return 0;
-        memcpy(host, endpoint, host_length);
-    }
-
-    if (host_length >= host_size || strlen(port_start) >= port_size) return 0;
-    host[host_length] = '\0';
-    snprintf(port, port_size, "%s", port_start);
-    return 1;
-}
-
-static int open_udp_socket(MultiplayerClient *client, const char *endpoint) {
-    char host[MULTIPLAYER_ENDPOINT_MAX + 1];
-    char port[16];
-    struct addrinfo hints;
-    struct addrinfo *addresses = NULL;
-    struct addrinfo *address;
-
-    if (!split_endpoint(endpoint, host, sizeof host, port, sizeof port)) {
-        set_status(client, "НЕВЕРНЫЙ АДРЕС СЕРВЕРА");
-        return 0;
-    }
-
-#ifdef _WIN32
-    WSADATA data;
-    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
-        set_status(client, "НЕ УДАЛОСЬ ЗАПУСТИТЬ WINSOCK");
-        return 0;
-    }
-    client->winsock_started = 1;
-#endif
-
-    memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_protocol = IPPROTO_UDP;
-
-    if (getaddrinfo(host, port, &hints, &addresses) != 0) {
-        set_status(client, "АДРЕС СЕРВЕРА НЕ НАЙДЕН");
-        close_socket(client);
-        return 0;
-    }
-
-    for (address = addresses; address; address = address->ai_next) {
-#ifdef _WIN32
-        SOCKET socket_handle = socket(address->ai_family, address->ai_socktype,
-                                      address->ai_protocol);
-        if (socket_handle == INVALID_SOCKET) continue;
-        if (connect(socket_handle, address->ai_addr, (int)address->ai_addrlen) != 0) {
-            closesocket(socket_handle);
-            continue;
-        }
-        client->socket_handle = (uintptr_t)socket_handle;
-#else
-        const int socket_handle = socket(address->ai_family, address->ai_socktype,
-                                         address->ai_protocol);
-        if (socket_handle < 0) continue;
-        if (connect(socket_handle, address->ai_addr, address->ai_addrlen) != 0) {
-            close(socket_handle);
-            continue;
-        }
-        client->socket_handle = (uintptr_t)socket_handle;
-#endif
-        client->socket_open = 1;
-        if (!set_nonblocking(client->socket_handle)) {
-            /* Не вызываем close_socket: на Windows он сделал бы WSACleanup,
-             * хотя следующий адрес из getaddrinfo ещё можно попробовать. */
-#ifdef _WIN32
-            closesocket((SOCKET)client->socket_handle);
-#else
-            close((int)client->socket_handle);
-#endif
-            client->socket_handle = MP_SOCKET_INVALID;
-            client->socket_open = 0;
-            continue;
-        }
-        break;
-    }
-
-    freeaddrinfo(addresses);
-
-    if (!client->socket_open) {
-        set_status(client, "НЕ УДАЛОСЬ ОТКРЫТЬ UDP-СОКЕТ");
         return 0;
     }
     return 1;
@@ -280,6 +61,8 @@ static void send_join_request(MultiplayerClient *client, double now) {
     client->last_request_at = now;
     client->request_attempts++;
 }
+
+/* ---------- Разбор пакетов протокола ---------- */
 
 /* name может быть UTF-8, а map для каталога серверов сознательно ограничен
  * печатным ASCII: это имя локального файла, которое должно быть одинаково на
@@ -308,7 +91,7 @@ static int copy_zero_terminated(char *out, size_t out_size,
     return 1;
 }
 
-/* Строгая проверка [1]. Она одновременно проверяет точный размер дейтаграммы:
+/* Строгая проверка [1]. Она одновременно проверяет точный размер датаграммы:
  * после завершающего нуля map не допускается ни одного байта. */
 static int parse_info_packet(const unsigned char *packet, size_t length,
                              MultiplayerServerInfo *info) {
@@ -325,7 +108,7 @@ static int parse_info_packet(const unsigned char *packet, size_t length,
 
     info->max_players = packet[1];
     info->players = packet[2];
-    info->tick = read_u32_be(packet + 3);
+    info->tick = sockg_read_u32_be(packet + 3);
     return 1;
 }
 
@@ -360,7 +143,7 @@ static void receive_join(MultiplayerClient *client, const unsigned char *packet,
         return;
     }
 
-    client->player_id = read_u32_be(packet + 1);
+    client->player_id = sockg_read_u32_be(packet + 1);
     client->joined = 1;
     client->state = MULTIPLAYER_READY;
     client->next_players_request_at = 0.0;
@@ -388,12 +171,12 @@ static void receive_visible_players(MultiplayerClient *client,
         }
 
         player = &client->remote_players[count];
-        player->x = read_f32_be(packet + offset); offset += 4;
-        player->y = read_f32_be(packet + offset); offset += 4;
-        player->z = read_f32_be(packet + offset); offset += 4;
-        player->look_x = read_f32_be(packet + offset); offset += 4;
-        player->look_y = read_f32_be(packet + offset); offset += 4;
-        player->look_z = read_f32_be(packet + offset); offset += 4;
+        player->x = sockg_read_f32_be(packet + offset); offset += 4;
+        player->y = sockg_read_f32_be(packet + offset); offset += 4;
+        player->z = sockg_read_f32_be(packet + offset); offset += 4;
+        player->look_x = sockg_read_f32_be(packet + offset); offset += 4;
+        player->look_y = sockg_read_f32_be(packet + offset); offset += 4;
+        player->look_z = sockg_read_f32_be(packet + offset); offset += 4;
         count++;
 
         if (offset == length) break;
@@ -406,16 +189,37 @@ static void receive_visible_players(MultiplayerClient *client,
     client->remote_player_count = count;
 }
 
+/* ---------- Загрузка моделей [6] ---------- */
+
+static void reset_model_download(MultiplayerClient *client) {
+    free(client->model_data);
+    client->model_data = NULL;
+    client->model_index = 0;
+    client->model_offset = 0;
+    client->model_size = 0;
+    client->model_attempts = 0;
+    client->models_done = 0;
+    client->next_model_request_at = 0.0;
+}
+
 /* Имена файлов задаёт клиент. Режим x не перезаписывает существующие файлы. */
 static void save_model(MultiplayerClient *client) {
     char path[64];
+    FILE *file;
+    int ok;
+    EmfMesh mesh;
+
     snprintf(path, sizeof path, "server-model-%u-%u.emf",
              (unsigned)client->player_id, (unsigned)client->model_index);
-    FILE *f = fopen(path, "wbx");
-    if (!f) { perror(path); return; }
-    int ok = fwrite(client->model_data, 1, client->model_size, f) == client->model_size;
-    if (fclose(f) != 0) ok = 0;
-    EmfMesh mesh;
+    file = fopen(path, "wbx");
+    if (!file) {
+        perror(path);
+        return;
+    }
+
+    ok = fwrite(client->model_data, 1, client->model_size, file) == client->model_size;
+    if (fclose(file) != 0) ok = 0;
+
     if (ok && emf_load(path, &mesh)) {
         emf_free(&mesh);
         printf("Downloaded model: %s\n", path);
@@ -425,54 +229,82 @@ static void save_model(MultiplayerClient *client) {
     }
 }
 
-static void receive_model(MultiplayerClient *c, const unsigned char *p, size_t n) {
-    if (c->state != MULTIPLAYER_READY || c->models_done || !c->model_attempts ||
-        n < 17 || read_u32_be(p+1) != c->player_id ||
-        read_u32_be(p+5) != c->model_index || read_u32_be(p+9) != c->model_offset) return;
-    uint32_t size = read_u32_be(p+13);
-    if (!size && n == 17 && !c->model_offset) { c->models_done = 1; return; }
-    if (size > MP_MODEL_SIZE_MAX || size <= c->model_offset ||
-        (c->model_data && c->model_size != size)) return;
-    uint32_t chunk = size - c->model_offset;
-    if (chunk > MP_MODEL_CHUNK) chunk = MP_MODEL_CHUNK;
-    if (n != 17 + chunk) return;
-    if (!c->model_data) {
-        c->model_data = malloc(size);
-        if (!c->model_data) { c->models_done = 1; return; }
-        c->model_size = size;
-    }
-    memcpy(c->model_data + c->model_offset, p+17, chunk);
-    c->model_offset += chunk;
-    c->model_attempts = 0;
-    c->next_model_request_at = 0;
-    if (c->model_offset == size) {
-        save_model(c);
-        free(c->model_data);
-        c->model_data = NULL;
-        c->model_offset = 0;
-        if (++c->model_index == MP_MODEL_COUNT_MAX) c->models_done = 1;
-    }
-}
+static void receive_model(MultiplayerClient *client,
+                          const unsigned char *packet, size_t length) {
+    uint32_t size;
+    uint32_t chunk;
 
-static void request_model_chunk(MultiplayerClient *c, double now) {
-    if (c->models_done || now < c->next_model_request_at) return;
-    if (c->model_attempts >= MP_MAX_ATTEMPTS) {
-        free(c->model_data);
-        c->model_data = NULL;
-        c->models_done = 1;
+    if (client->state != MULTIPLAYER_READY || client->models_done ||
+        !client->model_attempts || length < 17) {
         return;
     }
-    unsigned char packet[13] = {MP_PACKET_MODEL};
-    write_u32_be(packet+1, c->player_id);
-    write_u32_be(packet+5, c->model_index);
-    write_u32_be(packet+9, c->model_offset);
-    (void)send_packet(c, packet, sizeof packet);
-    c->model_attempts++;
-    c->next_model_request_at = now + MP_RETRY_SECONDS;
+    if (sockg_read_u32_be(packet + 1) != client->player_id ||
+        sockg_read_u32_be(packet + 5) != client->model_index ||
+        sockg_read_u32_be(packet + 9) != client->model_offset) {
+        return;
+    }
+
+    size = sockg_read_u32_be(packet + 13);
+    if (size == 0 && length == 17 && client->model_offset == 0) {
+        client->models_done = 1;
+        return;
+    }
+    if (size > MP_MODEL_SIZE_MAX || size <= client->model_offset ||
+        (client->model_data && client->model_size != size)) {
+        return;
+    }
+
+    chunk = size - client->model_offset;
+    if (chunk > MP_MODEL_CHUNK) chunk = MP_MODEL_CHUNK;
+    if (length != 17 + chunk) return;
+
+    if (!client->model_data) {
+        client->model_data = malloc(size);
+        if (!client->model_data) {
+            client->models_done = 1;
+            return;
+        }
+        client->model_size = size;
+    }
+
+    memcpy(client->model_data + client->model_offset, packet + 17, chunk);
+    client->model_offset += chunk;
+    client->model_attempts = 0;
+    client->next_model_request_at = 0.0;
+
+    if (client->model_offset == size) {
+        save_model(client);
+        free(client->model_data);
+        client->model_data = NULL;
+        client->model_offset = 0;
+        if (++client->model_index == MP_MODEL_COUNT_MAX) {
+            client->models_done = 1;
+        }
+    }
 }
 
-static void receive_packet(MultiplayerClient *client, const unsigned char *packet,
-                           size_t length, double now) {
+static void request_model_chunk(MultiplayerClient *client, double now) {
+    unsigned char packet[13];
+
+    if (client->models_done || now < client->next_model_request_at) return;
+    if (client->model_attempts >= MP_MAX_ATTEMPTS) {
+        free(client->model_data);
+        client->model_data = NULL;
+        client->models_done = 1;
+        return;
+    }
+
+    packet[0] = MP_PACKET_MODEL;
+    sockg_write_u32_be(packet + 1, client->player_id);
+    sockg_write_u32_be(packet + 5, client->model_index);
+    sockg_write_u32_be(packet + 9, client->model_offset);
+    (void)send_packet(client, packet, sizeof packet);
+    client->model_attempts++;
+    client->next_model_request_at = now + MP_RETRY_SECONDS;
+}
+
+static void handle_packet(MultiplayerClient *client, const unsigned char *packet,
+                          size_t length, double now) {
     if (length == 0) return;
 
     switch (packet[0]) {
@@ -501,9 +333,11 @@ static void receive_packet(MultiplayerClient *client, const unsigned char *packe
     }
 }
 
+/* ---------- Публичный API клиента ---------- */
+
 void multiplayer_init(MultiplayerClient *client) {
     memset(client, 0, sizeof *client);
-    client->socket_handle = MP_SOCKET_INVALID;
+    sockg_init(&client->socket);
     client->state = MULTIPLAYER_IDLE;
     set_status(client, "НЕ ПОДКЛЮЧЕНО");
 }
@@ -522,7 +356,8 @@ int multiplayer_connect(MultiplayerClient *client, const char *endpoint,
     }
     snprintf(client->endpoint, sizeof client->endpoint, "%s", endpoint);
 
-    if (!open_udp_socket(client, endpoint)) {
+    if (!sockg_open_connected(&client->socket, endpoint, MULTIPLAYER_DEFAULT_PORT,
+                              client->status, sizeof client->status)) {
         client->state = MULTIPLAYER_ERROR;
         return 0;
     }
@@ -536,35 +371,25 @@ int multiplayer_connect(MultiplayerClient *client, const char *endpoint,
 
 void multiplayer_update(MultiplayerClient *client, double now) {
     unsigned char packet[2048];
+    size_t received = 0;
 
-    if (!client->socket_open) return;
+    if (!sockg_is_open(&client->socket)) return;
 
     for (;;) {
-#ifdef _WIN32
-        const int received = recv((SOCKET)client->socket_handle, (char *)packet,
-                                  (int)sizeof packet, 0);
-        if (received == SOCKET_ERROR) {
-            const int error = mp_socket_error();
-            if (MP_WOULD_BLOCK(error)) break;
+        const SockgResult result = sockg_recv(&client->socket, packet,
+                                              sizeof packet, &received);
+        if (result == SOCKG_EMPTY) break;
+        if (result == SOCKG_ERROR) {
             set_status(client, "ОШИБКА ПРИЁМА UDP");
             client->state = MULTIPLAYER_ERROR;
             break;
         }
-#else
-        const ssize_t received = recv((int)client->socket_handle, packet,
-                                      sizeof packet, 0);
-        if (received < 0) {
-            const int error = mp_socket_error();
-            if (MP_WOULD_BLOCK(error)) break;
-            set_status(client, "ОШИБКА ПРИЁМА UDP");
-            client->state = MULTIPLAYER_ERROR;
-            break;
-        }
-#endif
-        receive_packet(client, packet, (size_t)received, now);
+        handle_packet(client, packet, received, now);
     }
 
-    if (client->state == MULTIPLAYER_READY) request_model_chunk(client, now);
+    if (client->state == MULTIPLAYER_READY) {
+        request_model_chunk(client, now);
+    }
 
     if (client->state != MULTIPLAYER_WAIT_INFO &&
         client->state != MULTIPLAYER_WAIT_JOIN) {
@@ -590,29 +415,29 @@ void multiplayer_send_transform(MultiplayerClient *client,
                                 float look_x, float look_y, float look_z) {
     unsigned char packet[29];
 
-    if (!client->joined || !client->socket_open) return;
+    if (!client->joined || !sockg_is_open(&client->socket)) return;
 
     packet[0] = MP_PACKET_TRANSFORM;
-    write_u32_be(packet + 1, client->player_id);
-    write_f32_be(packet + 5,  x);
-    write_f32_be(packet + 9,  y);
-    write_f32_be(packet + 13, z);
-    write_f32_be(packet + 17, look_x);
-    write_f32_be(packet + 21, look_y);
-    write_f32_be(packet + 25, look_z);
+    sockg_write_u32_be(packet + 1,  client->player_id);
+    sockg_write_f32_be(packet + 5,  x);
+    sockg_write_f32_be(packet + 9,  y);
+    sockg_write_f32_be(packet + 13, z);
+    sockg_write_f32_be(packet + 17, look_x);
+    sockg_write_f32_be(packet + 21, look_y);
+    sockg_write_f32_be(packet + 25, look_z);
     (void)send_packet(client, packet, sizeof packet);
 }
 
 void multiplayer_request_visible_players(MultiplayerClient *client, double now) {
     unsigned char packet[5];
 
-    if (!client->joined || !client->socket_open ||
+    if (!client->joined || !sockg_is_open(&client->socket) ||
         now < client->next_players_request_at) {
         return;
     }
 
     packet[0] = MP_PACKET_PLAYERS;
-    write_u32_be(packet + 1, client->player_id);
+    sockg_write_u32_be(packet + 1, client->player_id);
     if (send_packet(client, packet, sizeof packet)) {
         client->next_players_request_at = now + MP_PLAYERS_POLL_SECONDS;
     }
@@ -621,16 +446,12 @@ void multiplayer_request_visible_players(MultiplayerClient *client, double now) 
 void multiplayer_disconnect(MultiplayerClient *client) {
     const unsigned char packet[] = {MP_PACKET_LEAVE};
 
-    if (client->joined && client->socket_open) {
+    if (client->joined && sockg_is_open(&client->socket)) {
         /* Требуемый протоколом [5]. Сервер узнаёт сессию по UDP endpoint. */
         (void)send_packet(client, packet, sizeof packet);
     }
-    close_socket(client);
-    free(client->model_data);
-    client->model_data = NULL;
-    client->model_index = client->model_offset = client->model_size = 0;
-    client->model_attempts = client->models_done = 0;
-    client->next_model_request_at = 0;
+    sockg_close(&client->socket);
+    reset_model_download(client);
     client->joined = 0;
     client->player_id = 0;
     client->remote_player_count = 0;
@@ -656,16 +477,12 @@ const MultiplayerRemotePlayer *multiplayer_remote_players(const MultiplayerClien
     return client->remote_players;
 }
 
-/* ---------- Поиск серверов в локальной сети ---------- */
-
-#define MP_DISCOVERY_PORT 27015
-#define MP_DISCOVERY_PHASE_LAN  0
-#define MP_DISCOVERY_PHASE_FILE 1
+/* ---------- Поиск серверов ---------- */
 
 static void browser_finish(MultiplayerServerBrowser *browser) {
-    char text[128];
+    char text[SOCKG_STATUS_MAX];
 
-    close_browser_socket(browser);
+    sockg_close(&browser->socket);
     browser->state = MULTIPLAYER_DISCOVERY_FINISHED;
     snprintf(text, sizeof text, "НАЙДЕНО СЕРВЕРОВ: %d", browser->server_count);
     set_browser_status(browser, text);
@@ -689,42 +506,6 @@ static void browser_add_server(MultiplayerServerBrowser *browser,
     entry->info = *info;
 }
 
-/* Отдельная строка файла — конкретный кандидат. Ответы всё равно проходят
- * ту же строгую parse_info_packet-проверку, что и ответы broadcast. */
-static int browser_query_endpoint(MultiplayerServerBrowser *browser,
-                                  const char *endpoint) {
-    const unsigned char packet[] = {MP_PACKET_INFO};
-    char host[MULTIPLAYER_ENDPOINT_MAX + 1];
-    char port[16];
-    struct addrinfo hints;
-    struct addrinfo *addresses = NULL;
-    int sent_any = 0;
-
-    if (!split_endpoint(endpoint, host, sizeof host, port, sizeof port)) return 0;
-
-    memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_INET;  /* browser использует один IPv4 broadcast-сокет */
-    hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_protocol = IPPROTO_UDP;
-    if (getaddrinfo(host, port, &hints, &addresses) != 0) return 0;
-
-    for (struct addrinfo *address = addresses; address; address = address->ai_next) {
-#ifdef _WIN32
-        const int sent = sendto((SOCKET)browser->socket_handle, (const char *)packet,
-                                (int)sizeof packet, 0, address->ai_addr,
-                                (int)address->ai_addrlen);
-        if (sent == (int)sizeof packet) sent_any = 1;
-#else
-        const ssize_t sent = sendto((int)browser->socket_handle, packet, sizeof packet, 0,
-                                    address->ai_addr, address->ai_addrlen);
-        if (sent == (ssize_t)sizeof packet) sent_any = 1;
-#endif
-    }
-
-    freeaddrinfo(addresses);
-    return sent_any;
-}
-
 static char *trim_server_line(char *text) {
     char *end;
 
@@ -738,7 +519,10 @@ static char *trim_server_line(char *text) {
     return text;
 }
 
+/* Отдельная строка файла — конкретный кандидат. Ответы всё равно проходят
+ * ту же строгую parse_info_packet-проверку, что и ответы broadcast. */
 static int browser_query_file(MultiplayerServerBrowser *browser) {
+    const unsigned char packet[] = {MP_PACKET_INFO};
     FILE *file;
     char line[MULTIPLAYER_SERVER_FILE_MAX + 2];
     int count = 0;
@@ -762,7 +546,11 @@ static int browser_query_file(MultiplayerServerBrowser *browser) {
         endpoint = trim_server_line(line);
         length = strlen(endpoint);
         if (length == 0 || length > MULTIPLAYER_ENDPOINT_MAX) continue;
-        if (browser_query_endpoint(browser, endpoint)) count++;
+        if (sockg_send_to_endpoint(&browser->socket, endpoint,
+                                   MULTIPLAYER_DEFAULT_PORT,
+                                   packet, sizeof packet)) {
+            count++;
+        }
     }
 
     fclose(file);
@@ -770,7 +558,7 @@ static int browser_query_file(MultiplayerServerBrowser *browser) {
 }
 
 static void browser_begin_file_queries(MultiplayerServerBrowser *browser, double now) {
-    char text[128];
+    char text[SOCKG_STATUS_MAX];
 
     browser->phase = MP_DISCOVERY_PHASE_FILE;
     browser->file_query_count = browser_query_file(browser);
@@ -787,7 +575,7 @@ static void browser_begin_file_queries(MultiplayerServerBrowser *browser, double
 
 void multiplayer_server_browser_init(MultiplayerServerBrowser *browser) {
     memset(browser, 0, sizeof *browser);
-    browser->socket_handle = MP_SOCKET_INVALID;
+    sockg_init(&browser->socket);
     browser->state = MULTIPLAYER_DISCOVERY_IDLE;
     set_browser_status(browser, "ПОИСК НЕ ЗАПУЩЕН");
 }
@@ -795,8 +583,6 @@ void multiplayer_server_browser_init(MultiplayerServerBrowser *browser) {
 int multiplayer_server_browser_start(MultiplayerServerBrowser *browser,
                                      const char *server_file, double now) {
     const unsigned char packet[] = {MP_PACKET_INFO};
-    struct sockaddr_in destination;
-    int broadcast = 1;
 
     if (server_file && strlen(server_file) > MULTIPLAYER_SERVER_FILE_MAX) {
         browser->state = MULTIPLAYER_DISCOVERY_ERROR;
@@ -804,77 +590,22 @@ int multiplayer_server_browser_start(MultiplayerServerBrowser *browser,
         return 0;
     }
 
-    close_browser_socket(browser);
+    sockg_close(&browser->socket);
     browser->server_count = 0;
     browser->file_query_count = 0;
     browser->phase = MP_DISCOVERY_PHASE_LAN;
     snprintf(browser->server_file, sizeof browser->server_file, "%s",
              server_file ? server_file : "");
 
-#ifdef _WIN32
-    WSADATA data;
-    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+    if (!sockg_open_broadcast(&browser->socket,
+                              browser->status, sizeof browser->status)) {
         browser->state = MULTIPLAYER_DISCOVERY_ERROR;
-        set_browser_status(browser, "НЕ УДАЛОСЬ ЗАПУСТИТЬ WINSOCK");
-        return 0;
-    }
-    browser->winsock_started = 1;
-#endif
-
-#ifdef _WIN32
-    const SOCKET socket_handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (socket_handle == INVALID_SOCKET) {
-        browser_finish(browser);
-        browser->state = MULTIPLAYER_DISCOVERY_ERROR;
-        set_browser_status(browser, "НЕ УДАЛОСЬ ОТКРЫТЬ UDP-СОКЕТ");
-        return 0;
-    }
-    browser->socket_handle = (uintptr_t)socket_handle;
-#else
-    const int socket_handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (socket_handle < 0) {
-        browser->state = MULTIPLAYER_DISCOVERY_ERROR;
-        set_browser_status(browser, "НЕ УДАЛОСЬ ОТКРЫТЬ UDP-СОКЕТ");
-        return 0;
-    }
-    browser->socket_handle = (uintptr_t)socket_handle;
-#endif
-    browser->socket_open = 1;
-
-#ifdef _WIN32
-    if (setsockopt((SOCKET)browser->socket_handle, SOL_SOCKET, SO_BROADCAST,
-                   (const char *)&broadcast, (int)sizeof broadcast) != 0) {
-#else
-    if (setsockopt((int)browser->socket_handle, SOL_SOCKET, SO_BROADCAST,
-                   &broadcast, sizeof broadcast) != 0) {
-#endif
-        close_browser_socket(browser);
-        browser->state = MULTIPLAYER_DISCOVERY_ERROR;
-        set_browser_status(browser, "НЕЛЬЗЯ ВКЛЮЧИТЬ UDP BROADCAST");
-        return 0;
-    }
-    if (!set_nonblocking(browser->socket_handle)) {
-        close_browser_socket(browser);
-        browser->state = MULTIPLAYER_DISCOVERY_ERROR;
-        set_browser_status(browser, "НЕЛЬЗЯ НАСТРОИТЬ UDP-СОКЕТ");
         return 0;
     }
 
-    memset(&destination, 0, sizeof destination);
-    destination.sin_family = AF_INET;
-    destination.sin_port = htons(MP_DISCOVERY_PORT);
-    destination.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-
-#ifdef _WIN32
-    if (sendto((SOCKET)browser->socket_handle, (const char *)packet,
-               (int)sizeof packet, 0, (const struct sockaddr *)&destination,
-               (int)sizeof destination) != (int)sizeof packet) {
-#else
-    if (sendto((int)browser->socket_handle, packet, sizeof packet, 0,
-               (const struct sockaddr *)&destination, sizeof destination) !=
-        (ssize_t)sizeof packet) {
-#endif
-        close_browser_socket(browser);
+    if (!sockg_send_broadcast(&browser->socket, MULTIPLAYER_DEFAULT_PORT_NUM,
+                              packet, sizeof packet)) {
+        sockg_close(&browser->socket);
         browser->state = MULTIPLAYER_DISCOVERY_ERROR;
         set_browser_status(browser, "ОШИБКА ОТПРАВКИ UDP BROADCAST");
         return 0;
@@ -888,47 +619,33 @@ int multiplayer_server_browser_start(MultiplayerServerBrowser *browser,
 
 void multiplayer_server_browser_update(MultiplayerServerBrowser *browser, double now) {
     unsigned char packet[2048];
+    size_t received = 0;
+    char endpoint[MULTIPLAYER_ENDPOINT_MAX + 1];
 
     if (browser->state != MULTIPLAYER_DISCOVERY_SCANNING ||
-        !browser->socket_open) {
+        !sockg_is_open(&browser->socket)) {
         return;
     }
 
     for (;;) {
-        struct sockaddr_in source;
-        char address[INET_ADDRSTRLEN];
-        char endpoint[MULTIPLAYER_ENDPOINT_MAX + 1];
         MultiplayerServerInfo info;
-#ifdef _WIN32
-        int source_length = (int)sizeof source;
-        const int received = recvfrom((SOCKET)browser->socket_handle, (char *)packet,
-                                      (int)sizeof packet, 0,
-                                      (struct sockaddr *)&source, &source_length);
-        if (received == SOCKET_ERROR) {
-#else
-        socklen_t source_length = (socklen_t)sizeof source;
-        const ssize_t received = recvfrom((int)browser->socket_handle, packet,
-                                          sizeof packet, 0,
-                                          (struct sockaddr *)&source, &source_length);
-        if (received < 0) {
-#endif
-            const int error = mp_socket_error();
-            if (MP_WOULD_BLOCK(error)) break;
-            close_browser_socket(browser);
+        const SockgResult result = sockg_recv_from(
+            &browser->socket, packet, sizeof packet, &received,
+            endpoint, sizeof endpoint);
+
+        if (result == SOCKG_EMPTY) break;
+        if (result == SOCKG_ERROR) {
+            sockg_close(&browser->socket);
             browser->state = MULTIPLAYER_DISCOVERY_ERROR;
             set_browser_status(browser, "ОШИБКА ПРИЁМА UDP BROADCAST");
             return;
         }
 
-        if (received == 0 || !parse_info_packet(packet, (size_t)received, &info)) {
+        if (received == 0 || endpoint[0] == '\0' ||
+            !parse_info_packet(packet, received, &info)) {
             /* Пакет не является строго корректным ответом [1]. */
             continue;
         }
-        if (!inet_ntop(AF_INET, &source.sin_addr, address, sizeof address)) {
-            continue;
-        }
-        snprintf(endpoint, sizeof endpoint, "%s:%u", address,
-                 (unsigned int)ntohs(source.sin_port));
         browser_add_server(browser, endpoint, &info);
     }
 
@@ -942,7 +659,7 @@ void multiplayer_server_browser_update(MultiplayerServerBrowser *browser, double
 }
 
 void multiplayer_server_browser_stop(MultiplayerServerBrowser *browser) {
-    close_browser_socket(browser);
+    sockg_close(&browser->socket);
     browser->state = MULTIPLAYER_DISCOVERY_IDLE;
     set_browser_status(browser, "ПОИСК НЕ ЗАПУЩЕН");
 }
