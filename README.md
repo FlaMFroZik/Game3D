@@ -310,6 +310,9 @@ map/
 model/
     emf.c/h       формат моделей .emf (чтение и запись)
     prefab.c/h    реестр префабов: встроенный куб и модели из .emf
+network/
+    sockg.c/h         абстракция неблокирующих UDP-сокетов и сетевого порядка байтов
+    multiplayer.c/h   логика UDP-клиента и поиска серверов
 image.c/h         чтение .raw-текстур
 assets/fonts/     шрифт меню (DejaVuSans.ttf) и его лицензия
 assets/models/    примеры моделей (.emf) и их текстур

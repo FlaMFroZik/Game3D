@@ -2,20 +2,24 @@
 #define MULTIPLAYER_H
 
 /* ------------------------------------------------------------------
- * UDP-клиент многопользовательского режима.
+ * UDP-клиент многопользовательского режима (протокол и игровая логика).
  *
+ * Низкоуровневые операции с сокетами вынесены в network/sockg.*.
  * Здесь нет и не должно быть реализации сервера. Точная раскладка
  * датаграмм описана в README.md, чтобы сервер можно было написать отдельно.
  * ------------------------------------------------------------------ */
 
 #include <stdint.h>
 
+#include "network/sockg.h"
+
 #define MULTIPLAYER_DEFAULT_PORT        "27015"
-#define MULTIPLAYER_ENDPOINT_MAX       255
+#define MULTIPLAYER_DEFAULT_PORT_NUM    27015u
+#define MULTIPLAYER_ENDPOINT_MAX        SOCKG_ENDPOINT_MAX
 #define MULTIPLAYER_NAME_MAX            63
-#define MULTIPLAYER_MAP_MAX            255
+#define MULTIPLAYER_MAP_MAX             255
 #define MULTIPLAYER_MAX_REMOTE_PLAYERS  64
-#define MULTIPLAYER_MAX_SERVERS          64
+#define MULTIPLAYER_MAX_SERVERS         64
 #define MULTIPLAYER_SERVER_FILE_MAX     511
 
 typedef enum {
@@ -42,16 +46,13 @@ typedef struct {
 } MultiplayerRemotePlayer;
 
 typedef struct {
-    /* uintptr_t позволяет не тянуть платформенные socket-заголовки в игру. */
-    uintptr_t socket_handle;
-    int socket_open;
-    int winsock_started;
+    SockgSocket socket;
 
     MultiplayerState state;
     int joined;
     uint32_t player_id;
     char endpoint[MULTIPLAYER_ENDPOINT_MAX + 1];
-    char status[128];
+    char status[SOCKG_STATUS_MAX];
 
     MultiplayerServerInfo info;
     MultiplayerRemotePlayer remote_players[MULTIPLAYER_MAX_REMOTE_PLAYERS];
@@ -84,11 +85,9 @@ typedef struct {
 } MultiplayerServerEntry;
 
 typedef struct {
-    uintptr_t socket_handle;
-    int socket_open;
-    int winsock_started;
+    SockgSocket socket;
     MultiplayerDiscoveryState state;
-    char status[128];
+    char status[SOCKG_STATUS_MAX];
     char server_file[MULTIPLAYER_SERVER_FILE_MAX + 1];
     double finish_at;
     int phase;

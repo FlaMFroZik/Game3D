@@ -24,6 +24,7 @@ set(GAME3D_SOURCES
     model/emf.c
     model/prefab.c
     network/multiplayer.c
+    network/sockg.c
     physics/coll.c
     physics/physics.c
     render/font.c
