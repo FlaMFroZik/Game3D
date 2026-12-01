@@ -2,6 +2,7 @@
 
 #include "map/list.h"
 #include "menu/screens.h"
+#include "physics/physics.h"
 
 #define FPS_UPDATE_INTERVAL 0.5
 #define FPS_PANEL_MARGIN    10.0f
@@ -30,8 +31,9 @@ void fps_update(FpsCounter *counter, double now) {
 }
 
 void fps_draw(const Ui *ui, const FpsCounter *counter) {
-    char text[32];
-    snprintf(text, sizeof text, "FPS: %d", counter->value);
+    char text[64];
+    const int tps = (int)(client_tps() + 0.5);
+    snprintf(text, sizeof text, "FPS: %d | TPS: %d", counter->value, tps);
 
     const float s = ui->scale;
     const float pad_x = FPS_PANEL_PAD_X * s, pad_y = FPS_PANEL_PAD_Y * s;

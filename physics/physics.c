@@ -3,6 +3,27 @@
 #include "physics/coll.h"
 #include "physics/physics.h"
 
+static double g_client_ptt_ms = CLIENT_DEFAULT_PTT;
+static double g_client_tps    = CLIENT_DEFAULT_TPS;
+
+void client_tick_reset(void) {
+    g_client_ptt_ms = CLIENT_DEFAULT_PTT;
+    g_client_tps    = 1000.0 / g_client_ptt_ms;
+}
+
+double client_tick_update(double ptt_ms) {
+    if (!(ptt_ms > 0.0)) ptt_ms = CLIENT_DEFAULT_PTT;
+    if (ptt_ms < CLIENT_MIN_PTT_MS) ptt_ms = CLIENT_MIN_PTT_MS;
+    if (ptt_ms > CLIENT_MAX_PTT_MS) ptt_ms = CLIENT_MAX_PTT_MS;
+    g_client_ptt_ms = ptt_ms;
+    g_client_tps = 1000.0 / g_client_ptt_ms;
+    return g_client_tps;
+}
+
+double client_tps(void)       { return g_client_tps; }
+double client_ptt_ms(void)    { return g_client_ptt_ms; }
+double client_tick_step(void) { return 1.0 / g_client_tps; }
+
 void phys_init(Player *p) {
     p->x = 0.0f;
     p->y = PHYS_START_Y;

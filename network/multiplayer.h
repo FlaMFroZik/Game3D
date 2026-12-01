@@ -65,6 +65,10 @@ typedef struct {
     double last_request_at;
     int request_attempts;
     double next_players_request_at;
+
+    double ptt_ms;
+    double pending_transform_at;
+    double pending_players_at;
 } MultiplayerClient;
 
 typedef enum {
@@ -96,11 +100,13 @@ int multiplayer_connect(MultiplayerClient *client, const char *endpoint, double 
 void multiplayer_update(MultiplayerClient *client, double now);
 void multiplayer_send_transform(MultiplayerClient *client,
                                 float x, float y, float z,
-                                float look_x, float look_y, float look_z);
+                                float look_x, float look_y, float look_z,
+                                double now);
 void multiplayer_request_visible_players(MultiplayerClient *client, double now);
 void multiplayer_disconnect(MultiplayerClient *client);
 
 int multiplayer_is_joined(const MultiplayerClient *client);
+double multiplayer_ptt_ms(const MultiplayerClient *client);
 const char *multiplayer_status(const MultiplayerClient *client);
 const MultiplayerServerInfo *multiplayer_server_info(const MultiplayerClient *client);
 const MultiplayerRemotePlayer *multiplayer_remote_players(const MultiplayerClient *client,

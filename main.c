@@ -10,8 +10,6 @@
 
 #define WINDOW_WIDTH    800
 #define WINDOW_HEIGHT   600
-#define PHYSICS_HZ      60.0
-#define PHYSICS_STEP    (1.0 / PHYSICS_HZ)
 #define MAX_FRAME_DELTA 0.2
 
 typedef struct {
@@ -68,11 +66,20 @@ static void draw_sky(Renderer *renderer, const WinWindow *window) {
     render_clear(renderer);
 }
 
+static double current_ptt_ms(const GameApp *app) {
+    return app->multiplayer_game ? multiplayer_ptt_ms(&app->multiplayer) : CLIENT_DEFAULT_PTT;
+}
+
 static void frame_playing(GameApp *app, double frame_time) {
     double mouse_dx = 0.0, mouse_dy = 0.0;
     win_mouse_delta(&mouse_dx, &mouse_dy);
     phys_look(&app->player, (float)mouse_dx * PHYS_MOUSE_SENSITIVITY,
                             -(float)mouse_dy * PHYS_MOUSE_SENSITIVITY);
+
+    if (app->multiplayer_game) {
+        multiplayer_update(&app->multiplayer, frame_time);
+        multiplayer_request_visible_players(&app->multiplayer, frame_time);
+    }
 
     double delta = frame_time - app->last_time;
     app->last_time = frame_time;
@@ -80,22 +87,23 @@ static void frame_playing(GameApp *app, double frame_time) {
     if (delta < 0.0) delta = 0.0;
     app->accumulator += delta;
 
-    while (app->accumulator >= PHYSICS_STEP) {
+    for (;;) {
+        const double step = client_tick_step();
+        if (app->accumulator < step) break;
+
+        client_tick_update(current_ptt_ms(app));
+        const double tick_dt = client_tick_step();
+
         PlayerInput in;
         read_input(&in);
-        phys_update(&app->player, &in, PHYSICS_STEP);
-        app->accumulator -= PHYSICS_STEP;
+        phys_update(&app->player, &in, tick_dt);
+        app->accumulator = (app->accumulator > tick_dt) ? (app->accumulator - tick_dt) : 0.0;
         if (app->multiplayer_game) {
             float lx, ly, lz;
             phys_view_dir(&app->player, &lx, &ly, &lz);
             multiplayer_send_transform(&app->multiplayer,
-                app->player.x, app->player.y, app->player.z, lx, ly, lz);
+                app->player.x, app->player.y, app->player.z, lx, ly, lz, frame_time);
         }
-    }
-
-    if (app->multiplayer_game) {
-        multiplayer_update(&app->multiplayer, frame_time);
-        multiplayer_request_visible_players(&app->multiplayer, frame_time);
     }
 
     draw_world(&app->renderer, &app->window, &app->player);
@@ -122,6 +130,8 @@ static void frame_playing(GameApp *app, double frame_time) {
 
 static void start_game(GameApp *app, const char *chosen_map, int mp) {
     app->multiplayer_game = mp;
+    client_tick_reset();
+    if (mp) client_tick_update(multiplayer_ptt_ms(&app->multiplayer));
     load_world(chosen_map);
     phys_init(&app->player);
     app->accumulator = 0.0;
@@ -138,6 +148,7 @@ static void apply_transition(GameApp *app, Screen next, const char *chosen_map) 
     } else if (app->screen == SCREEN_MULTIPLAYER && next == SCREEN_MAIN_MENU) {
         multiplayer_server_browser_stop(&app->server_browser);
         multiplayer_disconnect(&app->multiplayer);
+        client_tick_reset();
         win_reset_input();
     } else if (app->screen == SCREEN_PAUSE && next == SCREEN_PLAYING) {
         app->accumulator = 0.0;
@@ -147,6 +158,7 @@ static void apply_transition(GameApp *app, Screen next, const char *chosen_map) 
     } else if (app->screen == SCREEN_PAUSE && next == SCREEN_MAIN_MENU) {
         if (app->multiplayer_game) multiplayer_disconnect(&app->multiplayer);
         app->multiplayer_game = 0;
+        client_tick_reset();
         map_free();
         win_mouse_capture(0);
         win_reset_input();
@@ -162,6 +174,7 @@ static Screen handle_escape(GameApp *app, Screen next) {
         case SCREEN_MULTIPLAYER:
             multiplayer_server_browser_stop(&app->server_browser);
             multiplayer_disconnect(&app->multiplayer);
+            client_tick_reset();
             next = SCREEN_MAIN_MENU;
             break;
         case SCREEN_PAUSE:     next = SCREEN_PLAYING; break;
@@ -250,6 +263,7 @@ int main(void) {
     app.screen = SCREEN_MAIN_MENU;
     multiplayer_init(&app.multiplayer);
     multiplayer_server_browser_init(&app.server_browser);
+    client_tick_reset();
     phys_init(&app.player);
 
     app.last_time = win_time_seconds();
