@@ -1,7 +1,7 @@
 #ifndef MENU_SCREENS_H
 #define MENU_SCREENS_H
 
-/* Экраны меню, размеры панелей и состояния списков. */
+/* Экраны меню, размеры панелей, счётчик FPS и состояния списков. */
 
 #include <stddef.h>
 
@@ -20,6 +20,7 @@ typedef enum {
     SCREEN_QUIT
 } Screen;
 
+#define FONT_PIXEL_SIZE     32.0f
 #define MENU_PANEL_W        540.0f
 #define MENU_PANEL_PAD       24.0f
 #define MENU_BUTTON_H        44.0f
@@ -44,6 +45,12 @@ typedef enum {
 #define DIRECT_INPUT_H       44.0f
 
 typedef struct {
+    double sample_start;
+    int frames;
+    int value;
+} FpsCounter;
+
+typedef struct {
     MapList maps;
     int scroll;
 } MapMenu;
@@ -54,17 +61,18 @@ typedef struct {
     char direct_endpoint[MULTIPLAYER_ENDPOINT_MAX + 1];
 } ServerMenu;
 
+void fps_init(FpsCounter *counter, double now);
+void fps_update(FpsCounter *counter, double now);
+void fps_draw(const Ui *ui, const FpsCounter *counter);
+const char *app_find_font(char *out, size_t out_size);
+void app_server_list_path(char *out, size_t out_size);
+
 void menu_frame_begin(Ui *ui, const WinWindow *window, const Font *font);
 Screen menu_draw_main(Ui *ui);
 Screen menu_draw_pause(Ui *ui);
 Screen menu_draw_map_list(Ui *ui, MapMenu *menu, char *out, size_t out_size);
 Screen menu_draw_multiplayer(Ui *ui, MultiplayerClient *client,
                              MultiplayerServerBrowser *browser,
-                             ServerMenu *menu, const char *server_file,
-                             double now);
-void menu_draw_direct_modal(Ui *ui, MultiplayerClient *client,
-                            MultiplayerServerBrowser *browser,
-                            ServerMenu *menu, int modal_was_open,
-                            int saved_clicked, double now);
+                             ServerMenu *menu, const char *server_file, double now);
 
 #endif /* MENU_SCREENS_H */

@@ -15,10 +15,32 @@ set(GAME3D_GLFW_WAYLAND "AUTO" CACHE STRING
     "Build GLFW's Wayland backend when GLFW is fetched: AUTO, ON or OFF")
 set_property(CACHE GAME3D_GLFW_WAYLAND PROPERTY STRINGS AUTO ON OFF)
 
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/distro.cmake)
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/hints.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/deps.cmake)
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/sources.cmake)
+
+set(GAME3D_SOURCES
+    main.c
+    image.c
+    map/gen.c
+    map/list.c
+    map/map.c
+    map/map_parse.c
+    map/map_render.c
+    menu/menu.c
+    menu/menu_multi.c
+    model/emf.c
+    model/prefab.c
+    network/browser.c
+    network/multiplayer.c
+    network/sockg.c
+    physics/coll.c
+    physics/physics.c
+    render/font.c
+    render/prim.c
+    render/render.c
+    render/texpool.c
+    render/ui.c
+    render/window.c
+)
 
 add_executable(game3d ${GAME3D_SOURCES})
 
@@ -57,4 +79,25 @@ set_target_properties(game3d PROPERTIES
     C_EXTENSIONS NO
 )
 
-game3d_setup_assets(game3d)
+set(_font_src ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/DejaVuSans.ttf)
+set(_srv_src  ${CMAKE_CURRENT_SOURCE_DIR}/servers.txt)
+if(NOT EXISTS ${_font_src})
+    message(FATAL_ERROR "Interface font not found: ${_font_src}")
+endif()
+if(NOT EXISTS ${_srv_src})
+    message(FATAL_ERROR "Server list template not found: ${_srv_src}")
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/models)
+    add_custom_command(TARGET game3d POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets/models"
+                "$<TARGET_FILE_DIR:game3d>/assets/models"
+        VERBATIM)
+endif()
+
+add_custom_command(TARGET game3d POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:game3d>/assets/fonts"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_font_src}" "$<TARGET_FILE_DIR:game3d>/assets/fonts/DejaVuSans.ttf"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_srv_src}" "$<TARGET_FILE_DIR:game3d>/servers.txt"
+    VERBATIM)

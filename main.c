@@ -1,21 +1,225 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "map/gen.h"
 #include "map/map.h"
-#include "menu/session.h"
+#include "menu/screens.h"
 #include "model/prefab.h"
+#include "physics/physics.h"
+#include "render/render.h"
 
-#define WINDOW_WIDTH  800
-#define WINDOW_HEIGHT 600
+#define WINDOW_WIDTH    800
+#define WINDOW_HEIGHT   600
+#define PHYSICS_HZ      60.0
+#define PHYSICS_STEP    (1.0 / PHYSICS_HZ)
+#define MAX_FRAME_DELTA 0.2
+
+typedef struct {
+    WinWindow window;
+    Renderer renderer;
+    Font *font;
+    char server_file[MULTIPLAYER_SERVER_FILE_MAX + 1];
+    Screen screen;
+    MapMenu map_menu;
+    MultiplayerClient multiplayer;
+    MultiplayerServerBrowser server_browser;
+    ServerMenu server_menu;
+    int multiplayer_game;
+    Player player;
+    double last_time;
+    double accumulator;
+    FpsCounter fps;
+} GameApp;
+
+static void read_input(PlayerInput *in) {
+    in->forward = (float)(win_key_down(WIN_KEY_W) - win_key_down(WIN_KEY_S));
+    in->strafe  = (float)(win_key_down(WIN_KEY_D) - win_key_down(WIN_KEY_A));
+    in->jump    = win_key_down(WIN_KEY_SPACE);
+    in->run     = win_key_down(WIN_KEY_SHIFT);
+}
+
+static void load_world(const char *map_file) {
+    map_init();
+    if (map_file && map_file[0] != '\0' && !map_load(map_file)) {
+        printf("Fallback to procedural terrain generation.\n");
+    }
+    gen_init();
+}
+
+static void draw_world(Renderer *renderer, const WinWindow *window, const Player *player) {
+    int width, height;
+    win_size(window, &width, &height);
+    if (!map_is_custom()) {
+        gen_set_view_radius(render_view_radius(player));
+        gen_update_chunks(player->x, player->z);
+    }
+    render_clear(renderer);
+    render_camera(renderer, player, width, height);
+    render_world(renderer, player);
+}
+
+static void draw_sky(Renderer *renderer, const WinWindow *window) {
+    int width, height;
+    win_size(window, &width, &height);
+    if (width <= 0 || height <= 0) { width = 1; height = 1; }
+    glViewport(0, 0, width, height);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);  glLoadIdentity();
+    render_clear(renderer);
+}
+
+static void frame_playing(GameApp *app, double frame_time) {
+    double mouse_dx = 0.0, mouse_dy = 0.0;
+    win_mouse_delta(&mouse_dx, &mouse_dy);
+    phys_look(&app->player, (float)mouse_dx * PHYS_MOUSE_SENSITIVITY,
+                            -(float)mouse_dy * PHYS_MOUSE_SENSITIVITY);
+
+    double delta = frame_time - app->last_time;
+    app->last_time = frame_time;
+    if (delta > MAX_FRAME_DELTA) delta = MAX_FRAME_DELTA;
+    if (delta < 0.0) delta = 0.0;
+    app->accumulator += delta;
+
+    while (app->accumulator >= PHYSICS_STEP) {
+        PlayerInput in;
+        read_input(&in);
+        phys_update(&app->player, &in, PHYSICS_STEP);
+        app->accumulator -= PHYSICS_STEP;
+        if (app->multiplayer_game) {
+            float lx, ly, lz;
+            phys_view_dir(&app->player, &lx, &ly, &lz);
+            multiplayer_send_transform(&app->multiplayer,
+                app->player.x, app->player.y, app->player.z, lx, ly, lz);
+        }
+    }
+
+    if (app->multiplayer_game) {
+        multiplayer_update(&app->multiplayer, frame_time);
+        multiplayer_request_visible_players(&app->multiplayer, frame_time);
+    }
+
+    draw_world(&app->renderer, &app->window, &app->player);
+    if (app->multiplayer_game) {
+        int count = 0;
+        const MultiplayerRemotePlayer *rem = multiplayer_remote_players(&app->multiplayer, &count);
+        render_remote_players(rem, count);
+    }
+
+    if (win_escape_pressed()) {
+        app->screen = SCREEN_PAUSE;
+        win_mouse_capture(0);
+        win_reset_input();
+    }
+
+    int w, h;
+    win_size(&app->window, &w, &h);
+    Ui hud;
+    ui_frame_begin(&hud, app->font, w, h);
+    fps_draw(&hud, &app->fps);
+    ui_frame_end();
+    win_swap(&app->window);
+}
+
+static void start_game(GameApp *app, const char *chosen_map, int mp) {
+    app->multiplayer_game = mp;
+    load_world(chosen_map);
+    phys_init(&app->player);
+    app->accumulator = 0.0;
+    app->last_time = win_time_seconds();
+    win_mouse_capture(1);
+    win_reset_input();
+}
+
+static void apply_transition(GameApp *app, Screen next, const char *chosen_map) {
+    if (app->screen == SCREEN_MAP_LIST && next == SCREEN_PLAYING) {
+        start_game(app, chosen_map, 0);
+    } else if (app->screen == SCREEN_MULTIPLAYER && next == SCREEN_PLAYING) {
+        start_game(app, chosen_map, 1);
+    } else if (app->screen == SCREEN_MULTIPLAYER && next == SCREEN_MAIN_MENU) {
+        multiplayer_server_browser_stop(&app->server_browser);
+        multiplayer_disconnect(&app->multiplayer);
+        win_reset_input();
+    } else if (app->screen == SCREEN_PAUSE && next == SCREEN_PLAYING) {
+        app->accumulator = 0.0;
+        app->last_time = win_time_seconds();
+        win_mouse_capture(1);
+        win_reset_input();
+    } else if (app->screen == SCREEN_PAUSE && next == SCREEN_MAIN_MENU) {
+        if (app->multiplayer_game) multiplayer_disconnect(&app->multiplayer);
+        app->multiplayer_game = 0;
+        map_free();
+        win_mouse_capture(0);
+        win_reset_input();
+    } else if (next != app->screen) {
+        win_reset_input();
+    }
+}
+
+static Screen handle_escape(GameApp *app, Screen next) {
+    if (!win_escape_pressed()) return next;
+    switch (next) {
+        case SCREEN_MAP_LIST: next = SCREEN_MAIN_MENU; break;
+        case SCREEN_MULTIPLAYER:
+            multiplayer_server_browser_stop(&app->server_browser);
+            multiplayer_disconnect(&app->multiplayer);
+            next = SCREEN_MAIN_MENU;
+            break;
+        case SCREEN_PAUSE:     next = SCREEN_PLAYING; break;
+        case SCREEN_MAIN_MENU: next = SCREEN_QUIT; break;
+        default: break;
+    }
+    win_reset_input();
+    return next;
+}
+
+static void frame_menu(GameApp *app, double frame_time) {
+    if (app->screen == SCREEN_PAUSE) draw_world(&app->renderer, &app->window, &app->player);
+    else draw_sky(&app->renderer, &app->window);
+
+    Ui ui;
+    menu_frame_begin(&ui, &app->window, app->font);
+    Screen next = app->screen;
+    char chosen_map[MAP_LIST_PATH_MAX] = {0};
+
+    if (app->screen == SCREEN_MAIN_MENU) {
+        next = menu_draw_main(&ui);
+        if (next == SCREEN_MAP_LIST) {
+            map_list_scan(&app->map_menu.maps, map_list_game_dir());
+            app->map_menu.scroll = 0;
+        } else if (next == SCREEN_MULTIPLAYER) {
+            app->server_menu.scroll = 0;
+            (void)multiplayer_server_browser_start(&app->server_browser, app->server_file, frame_time);
+        }
+    } else if (app->screen == SCREEN_MAP_LIST) {
+        next = menu_draw_map_list(&ui, &app->map_menu, chosen_map, sizeof chosen_map);
+    } else if (app->screen == SCREEN_MULTIPLAYER) {
+        multiplayer_server_browser_update(&app->server_browser, frame_time);
+        multiplayer_update(&app->multiplayer, frame_time);
+        next = menu_draw_multiplayer(&ui, &app->multiplayer, &app->server_browser,
+                                     &app->server_menu, app->server_file, frame_time);
+        if (multiplayer_is_joined(&app->multiplayer)) {
+            const MultiplayerServerInfo *info = multiplayer_server_info(&app->multiplayer);
+            if (info->map[0] != '\0') snprintf(chosen_map, sizeof chosen_map, "%s", info->map);
+            multiplayer_server_browser_stop(&app->server_browser);
+            next = SCREEN_PLAYING;
+        }
+    } else if (app->screen == SCREEN_PAUSE) {
+        next = menu_draw_pause(&ui);
+    }
+
+    fps_draw(&ui, &app->fps);
+    ui_frame_end();
+    win_swap(&app->window);
+
+    apply_transition(app, next, chosen_map);
+    app->screen = handle_escape(app, next);
+}
 
 int main(void) {
     GameApp app;
     memset(&app, 0, sizeof app);
 
-    if (!win_init(&app.window, WINDOW_WIDTH, WINDOW_HEIGHT, "Game3D")) {
-        return 1;
-    }
-
+    if (!win_init(&app.window, WINDOW_WIDTH, WINDOW_HEIGHT, "Game3D")) return 1;
     if (!render_init(&app.renderer, NULL)) {
         fprintf(stderr, "Failed to create the built-in texture.\n");
         render_shutdown(&app.renderer);
@@ -54,12 +258,8 @@ int main(void) {
     while (app.screen != SCREEN_QUIT && !win_poll(&app.window)) {
         const double frame_time = win_time_seconds();
         fps_update(&app.fps, frame_time);
-
-        if (app.screen == SCREEN_PLAYING) {
-            app_frame_playing(&app, frame_time);
-        } else {
-            app_frame_menu(&app, frame_time);
-        }
+        if (app.screen == SCREEN_PLAYING) frame_playing(&app, frame_time);
+        else frame_menu(&app, frame_time);
     }
 
     multiplayer_server_browser_stop(&app.server_browser);
