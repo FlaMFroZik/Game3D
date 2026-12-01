@@ -18,18 +18,58 @@
 #  include <dirent.h>
 #  include <sys/stat.h>
 #  include <sys/types.h>
+#  include <unistd.h>
 #endif
+
+static char game_dir[MAP_LIST_PATH_MAX];
+static int game_dir_resolved = 0;
+
+static int same_text(const char *a, const char *b) {
+    for (;; a++, b++) {
+        char x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return 0;
+        if (x == '\0') return 1;
+    }
+}
 
 static int is_map_file(const char *name) {
     const char *dot = strrchr(name, '.');
-    if (!dot || dot == name || strlen(dot) != 4) return 0;
-    const char *ext = ".tfm";
-    for (int i = 0; i < 4; i++) {
-        char c = dot[i];
-        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-        if (c != ext[i]) return 0;
+    return dot && dot != name && same_text(dot, ".tfm");
+}
+
+static void keep_directory(char *path) {
+    for (size_t i = strlen(path); i > 0; i--) {
+        if (path[i - 1] == '/' || path[i - 1] == '\\') {
+            path[i - 1] = '\0';
+            return;
+        }
     }
-    return 1;
+    path[0] = '\0';
+}
+
+const char *map_list_game_dir(void) {
+    if (game_dir_resolved) return game_dir;
+    game_dir_resolved = 1;
+    snprintf(game_dir, sizeof game_dir, ".");
+
+    char path[MAP_LIST_PATH_MAX];
+    size_t len = 0;
+#ifdef _WIN32
+    DWORD written = GetModuleFileNameA(NULL, path, (DWORD)sizeof path);
+    if (written > 0 && written < sizeof path) { path[written] = '\0'; len = written; }
+#else
+    ssize_t bytes = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (bytes > 0) { path[bytes] = '\0'; len = (size_t)bytes; }
+#endif
+    if (len == 0) return game_dir;
+
+    const int rooted = (path[0] == '/' || path[0] == '\\');
+    keep_directory(path);
+    if (path[0] != '\0') snprintf(game_dir, sizeof game_dir, "%s", path);
+    else if (rooted) snprintf(game_dir, sizeof game_dir, "/");
+    return game_dir;
 }
 
 static int list_dir(const char *dir, char names[][MAP_LIST_NAME_MAX], int max) {
@@ -59,7 +99,8 @@ static int list_dir(const char *dir, char names[][MAP_LIST_NAME_MAX], int max) {
         char full[MAP_LIST_PATH_MAX];
         snprintf(full, sizeof full, "%s/%s", dir, entry->d_name);
         struct stat info;
-        if (stat(full, &info) == 0 && S_ISREG(info.st_mode)) memcpy(names[count++], entry->d_name, len + 1);
+        if (stat(full, &info) == 0 && S_ISREG(info.st_mode))
+            memcpy(names[count++], entry->d_name, len + 1);
     }
     closedir(d);
 #endif

@@ -1,7 +1,143 @@
-# Подключение зависимостей GLFW, stb_truetype и OpenGL.
+# Поиск зависимостей GLFW, stb_truetype, OpenGL и диагностика пакетов Linux.
+
+set(GAME3D_DISTRO "unknown")
+set(GAME3D_OSTREE FALSE)
+set(GAME3D_CONTAINER FALSE)
+
+if(EXISTS "/run/ostree-booted")
+    set(GAME3D_OSTREE TRUE)
+endif()
+if(EXISTS "/run/.containerenv" OR EXISTS "/.dockerenv")
+    set(GAME3D_CONTAINER TRUE)
+endif()
+
+if(EXISTS "/etc/os-release")
+    file(STRINGS "/etc/os-release" _os_release REGEX "^(ID|ID_LIKE)=")
+    set(_distro_ids "")
+    foreach(_line IN LISTS _os_release)
+        string(REGEX REPLACE "^[^=]*=" "" _value "${_line}")
+        string(REPLACE "\"" "" _value "${_value}")
+        string(TOLOWER "${_value}" _value)
+        separate_arguments(_value UNIX_COMMAND "${_value}")
+        list(APPEND _distro_ids ${_value})
+    endforeach()
+
+    if("fedora" IN_LIST _distro_ids OR "rhel" IN_LIST _distro_ids OR "centos" IN_LIST _distro_ids)
+        set(GAME3D_DISTRO "fedora")
+    elseif("debian" IN_LIST _distro_ids OR "ubuntu" IN_LIST _distro_ids)
+        set(GAME3D_DISTRO "debian")
+    elseif("arch" IN_LIST _distro_ids OR "archlinux" IN_LIST _distro_ids)
+        set(GAME3D_DISTRO "arch")
+    elseif("opensuse" IN_LIST _distro_ids OR "suse" IN_LIST _distro_ids)
+        set(GAME3D_DISTRO "suse")
+    endif()
+    unset(_distro_ids)
+    unset(_os_release)
+endif()
+
+function(game3d_library_label ROLE OUT_VAR)
+    if(ROLE STREQUAL "x11")
+        set(_label "libX11")
+    elseif(ROLE STREQUAL "xkb")
+        set(_label "libX11 (Xkb)")
+    elseif(ROLE STREQUAL "xrandr")
+        set(_label "libXrandr")
+    elseif(ROLE STREQUAL "xinerama")
+        set(_label "libXinerama")
+    elseif(ROLE STREQUAL "xcursor")
+        set(_label "libXcursor")
+    elseif(ROLE STREQUAL "xi")
+        set(_label "libXi (XInput2)")
+    elseif(ROLE STREQUAL "xext")
+        set(_label "libXext (Xshape)")
+    elseif(ROLE STREQUAL "gl")
+        set(_label "OpenGL (Mesa)")
+    elseif(ROLE STREQUAL "glfw")
+        set(_label "GLFW")
+    elseif(ROLE STREQUAL "wayland")
+        set(_label "wayland-client, wayland-cursor, wayland-egl, wayland-scanner")
+    elseif(ROLE STREQUAL "xkbcommon")
+        set(_label "xkbcommon")
+    else()
+        set(_label "${ROLE}")
+    endif()
+    set(${OUT_VAR} "${_label}" PARENT_SCOPE)
+endfunction()
+
+function(game3d_packages OUT_VAR)
+    if(GAME3D_DISTRO STREQUAL "fedora")
+        set(_known "x11=libX11-devel" "xkb=libX11-devel" "xrandr=libXrandr-devel"
+            "xinerama=libXinerama-devel" "xcursor=libXcursor-devel" "xi=libXi-devel"
+            "xext=libXext-devel" "gl=mesa-libGL-devel" "glfw=glfw-devel"
+            "wayland=wayland-devel" "xkbcommon=libxkbcommon-devel")
+    elseif(GAME3D_DISTRO STREQUAL "debian")
+        set(_known "x11=libx11-dev" "xkb=libx11-dev" "xrandr=libxrandr-dev"
+            "xinerama=libxinerama-dev" "xcursor=libxcursor-dev" "xi=libxi-dev"
+            "xext=libxext-dev" "gl=libgl1-mesa-dev" "glfw=libglfw3-dev"
+            "wayland=libwayland-dev" "xkbcommon=libxkbcommon-dev")
+    elseif(GAME3D_DISTRO STREQUAL "arch")
+        set(_known "x11=libx11" "xkb=libx11" "xrandr=libxrandr"
+            "xinerama=libxinerama" "xcursor=libxcursor" "xi=libxi"
+            "xext=libxext" "gl=mesa" "glfw=glfw" "wayland=wayland"
+            "xkbcommon=libxkbcommon")
+    elseif(GAME3D_DISTRO STREQUAL "suse")
+        set(_known "x11=libX11-devel" "xkb=libX11-devel" "xrandr=libXrandr-devel"
+            "xinerama=libXinerama-devel" "xcursor=libXcursor-devel" "xi=libXi-devel"
+            "xext=libXext-devel" "gl=Mesa-libGL-devel" "glfw=glfw-devel"
+            "wayland=wayland-devel" "xkbcommon=libxkbcommon-devel")
+    else()
+        set(_known "")
+    endif()
+
+    set(_packages "")
+    foreach(_role IN LISTS ARGN)
+        foreach(_entry IN LISTS _known)
+            if(_entry MATCHES "^${_role}=(.*)$")
+                list(APPEND _packages "${CMAKE_MATCH_1}")
+            endif()
+        endforeach()
+    endforeach()
+    list(REMOVE_DUPLICATES _packages)
+    set(${OUT_VAR} "${_packages}" PARENT_SCOPE)
+endfunction()
+
+function(game3d_install_hint OUT_VAR)
+    game3d_packages(_packages ${ARGN})
+    if(NOT _packages)
+        set(_labels "")
+        foreach(_role IN LISTS ARGN)
+            game3d_library_label(${_role} _label)
+            list(APPEND _labels "${_label}")
+        endforeach()
+        list(JOIN _labels ", " _list)
+        set(${OUT_VAR} "    нужны пакеты разработки: ${_list}\n" PARENT_SCOPE)
+        return()
+    endif()
+
+    string(REPLACE ";" " " _list "${_packages}")
+    if(GAME3D_DISTRO STREQUAL "fedora")
+        if(GAME3D_OSTREE AND NOT GAME3D_CONTAINER)
+            string(CONCAT _text
+                "    sudo rpm-ostree install ${_list}\n"
+                "    systemctl reboot\n"
+                "    toolbox create -c game3d && toolbox enter -c game3d\n"
+                "    sudo dnf install -y cmake gcc ${_list}\n")
+        else()
+            set(_text "    sudo dnf install -y ${_list}\n")
+        endif()
+    elseif(GAME3D_DISTRO STREQUAL "debian")
+        set(_text "    sudo apt install -y ${_list}\n")
+    elseif(GAME3D_DISTRO STREQUAL "arch")
+        set(_text "    sudo pacman -S --needed ${_list}\n")
+    elseif(GAME3D_DISTRO STREQUAL "suse")
+        set(_text "    sudo zypper install -y ${_list}\n")
+    else()
+        set(_text "")
+    endif()
+    set(${OUT_VAR} "${_text}" PARENT_SCOPE)
+endfunction()
 
 find_package(glfw3 3.3 CONFIG QUIET)
-
 if(TARGET glfw)
     set(GAME3D_GLFW_TARGET glfw)
 elseif(TARGET glfw3::glfw)
@@ -13,15 +149,75 @@ elseif(GAME3D_FETCH_GLFW)
     set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 
     if(UNIX AND NOT APPLE)
-        include(${CMAKE_CURRENT_LIST_DIR}/glfw_linux.cmake)
+        if(NOT GAME3D_GLFW_WAYLAND MATCHES "^(AUTO|ON|OFF)$")
+            message(FATAL_ERROR "GAME3D_GLFW_WAYLAND must be AUTO, ON or OFF.")
+        endif()
+
+        set(GAME3D_WAYLAND_FOUND FALSE)
+        find_program(GAME3D_WAYLAND_SCANNER NAMES wayland-scanner)
+        find_package(PkgConfig QUIET)
+        if(GAME3D_WAYLAND_SCANNER AND PKG_CONFIG_FOUND)
+            pkg_check_modules(GAME3D_WAYLAND QUIET
+                wayland-client>=0.2.7 wayland-cursor>=0.2.7
+                wayland-egl>=0.2.7 xkbcommon>=0.5.0)
+        endif()
+
+        set(GAME3D_X11_MISSING "")
+        find_package(X11 QUIET)
+        foreach(_check IN ITEMS
+                "x11:X11_X11_INCLUDE_PATH" "xrandr:X11_Xrandr_INCLUDE_PATH"
+                "xinerama:X11_Xinerama_INCLUDE_PATH" "xkb:X11_Xkb_INCLUDE_PATH"
+                "xcursor:X11_Xcursor_INCLUDE_PATH" "xi:X11_Xi_INCLUDE_PATH"
+                "xext:X11_Xshape_INCLUDE_PATH")
+            string(REPLACE ":" ";" _parts "${_check}")
+            list(GET _parts 0 _role)
+            list(GET _parts 1 _var)
+            if(NOT ${_var})
+                game3d_library_label(${_role} _label)
+                list(APPEND GAME3D_X11_MISSING "${_label}")
+            endif()
+        endforeach()
+
+        if(GAME3D_X11_MISSING)
+            set(GAME3D_X11_FOUND FALSE)
+            if(X11_FOUND)
+                list(JOIN GAME3D_X11_MISSING ", " _x11_missing)
+                set(GAME3D_X11_MISSING_NOTE "Не хватает заголовков X11: ${_x11_missing}.\n")
+            else()
+                set(GAME3D_X11_MISSING_NOTE "")
+            endif()
+        else()
+            set(GAME3D_X11_FOUND TRUE)
+            set(GAME3D_X11_MISSING_NOTE "")
+        endif()
+
+        set(GAME3D_BUILD_X11 ${GAME3D_X11_FOUND})
+        if(GAME3D_GLFW_WAYLAND STREQUAL "AUTO")
+            set(GAME3D_BUILD_WAYLAND ${GAME3D_WAYLAND_FOUND})
+        elseif(GAME3D_GLFW_WAYLAND)
+            set(GAME3D_BUILD_WAYLAND TRUE)
+        else()
+            set(GAME3D_BUILD_WAYLAND FALSE)
+            set(GAME3D_BUILD_X11 TRUE)
+        endif()
+
+        game3d_install_hint(GAME3D_HINT_X11 x11 xkb xrandr xinerama xcursor xi xext gl)
+        game3d_install_hint(GAME3D_HINT_WAYLAND wayland xkbcommon gl)
+
+        if(GAME3D_GLFW_WAYLAND STREQUAL "ON" AND NOT GAME3D_WAYLAND_FOUND)
+            message(FATAL_ERROR "Wayland development files not found.\nWayland:\n${GAME3D_HINT_WAYLAND}")
+        elseif(GAME3D_GLFW_WAYLAND STREQUAL "OFF" AND NOT GAME3D_X11_FOUND)
+            message(FATAL_ERROR "X11 development files not found.\n${GAME3D_X11_MISSING_NOTE}X11:\n${GAME3D_HINT_X11}")
+        elseif(NOT GAME3D_BUILD_X11 AND NOT GAME3D_BUILD_WAYLAND)
+            message(FATAL_ERROR "Neither X11 nor Wayland development files found.\n"
+                "${GAME3D_X11_MISSING_NOTE}X11:\n${GAME3D_HINT_X11}\nWayland:\n${GAME3D_HINT_WAYLAND}")
+        endif()
+
+        set(GLFW_BUILD_X11 ${GAME3D_BUILD_X11} CACHE BOOL "" FORCE)
+        set(GLFW_BUILD_WAYLAND ${GAME3D_BUILD_WAYLAND} CACHE BOOL "" FORCE)
     endif()
 
-    FetchContent_Declare(
-        glfw
-        GIT_REPOSITORY https://github.com/glfw/glfw.git
-        GIT_TAG        3.4
-        GIT_SHALLOW    TRUE
-    )
+    FetchContent_Declare(glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TAG 3.4 GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(glfw)
     set(GAME3D_GLFW_TARGET glfw)
 else()
@@ -31,17 +227,12 @@ endif()
 
 if(GAME3D_FETCH_STB)
     include(FetchContent)
-    FetchContent_Declare(
-        stb
-        GIT_REPOSITORY https://github.com/nothings/stb.git
-        GIT_TAG        2c980bb59875b0d32144a71867fbdebb2f77cd20
-        GIT_SHALLOW    TRUE
-    )
+    FetchContent_Declare(stb GIT_REPOSITORY https://github.com/nothings/stb.git
+                         GIT_TAG 2c980bb59875b0d32144a71867fbdebb2f77cd20 GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(stb)
     set(GAME3D_STB_INCLUDE_DIR ${stb_SOURCE_DIR})
 else()
-    set(GAME3D_STB_INCLUDE_DIR "" CACHE PATH
-        "Directory with stb_truetype.h when GAME3D_FETCH_STB is OFF")
+    set(GAME3D_STB_INCLUDE_DIR "" CACHE PATH "Directory with stb_truetype.h when GAME3D_FETCH_STB is OFF")
     if(NOT EXISTS ${GAME3D_STB_INCLUDE_DIR}/stb_truetype.h)
         message(FATAL_ERROR "stb_truetype.h not found in '${GAME3D_STB_INCLUDE_DIR}'.")
     endif()

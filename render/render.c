@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <GL/gl.h>
 
+#include "map/gen.h"
+#include "map/map.h"
 #include "physics/coll.h"
 #include "physics/physics.h"
 #include "render/prim.h"
@@ -93,4 +95,74 @@ void render_camera(const Renderer *r, const Player *player, int width, int heigh
     float dx, dy, dz;
     phys_view_dir(player, &dx, &dy, &dz);
     render_look_at(player->x, player->y, player->z, dx, dy, dz);
+}
+
+static int cell_visible(const CellQuad *q, const Player *player, float reach_sq) {
+    const float dx = player->x - clampf(player->x, q->x0, q->x1);
+    const float dz = player->z - clampf(player->z, q->z0, q->z1);
+    return dx * dx + dz * dz <= reach_sq;
+}
+
+static void draw_terrain(const Renderer *r, const Player *player) {
+    const float reach = render_view_radius(player);
+    const float reach_sq = reach * reach;
+    glBindTexture(GL_TEXTURE_2D, r->texture.id);
+
+    for (int i = 0; i < gen_chunk_count(); i++) {
+        const Chunk *c = gen_chunk_at(i);
+        for (int x = 0; x < GEN_CHUNK_SIZE; x++) {
+            for (int z = 0; z < GEN_CHUNK_SIZE; z++) {
+                CellQuad quad;
+                quad.x0 = (float)(c->cx * GEN_CHUNK_SIZE + x) * GEN_CELL_SIZE;
+                quad.z0 = (float)(c->cz * GEN_CHUNK_SIZE + z) * GEN_CELL_SIZE;
+                quad.x1 = quad.x0 + GEN_CELL_SIZE;
+                quad.z1 = quad.z0 + GEN_CELL_SIZE;
+                if (!cell_visible(&quad, player, reach_sq)) continue;
+
+                quad.y00 = gen_chunk_y(c, x,     z);
+                quad.y10 = gen_chunk_y(c, x + 1, z);
+                quad.y01 = gen_chunk_y(c, x,     z + 1);
+                quad.y11 = gen_chunk_y(c, x + 1, z + 1);
+                prim_draw_cell(&r->texture, &quad);
+            }
+        }
+    }
+}
+
+void render_world(const Renderer *r, const Player *player) {
+    glEnable(GL_TEXTURE_2D);
+    if (map_is_custom()) map_render(&r->texture);
+    else draw_terrain(r, player);
+    glDisable(GL_TEXTURE_2D);
+}
+
+static void draw_remote_player(const MultiplayerRemotePlayer *player) {
+    const float hw = 0.28f, bottom = player->y - 1.0f, top = player->y + 0.75f;
+    const float left = player->x - hw, right = player->x + hw;
+    const float zn = player->z - hw, zf = player->z + hw;
+
+    glColor3f(0.96f, 0.76f, 0.18f);
+    glBegin(GL_QUADS);
+    glVertex3f(left, top, zn);    glVertex3f(right, top, zn);    glVertex3f(right, top, zf);    glVertex3f(left, top, zf);
+    glVertex3f(left, bottom, zf); glVertex3f(right, bottom, zf); glVertex3f(right, bottom, zn); glVertex3f(left, bottom, zn);
+    glVertex3f(left, bottom, zn); glVertex3f(right, bottom, zn); glVertex3f(right, top, zn);    glVertex3f(left, top, zn);
+    glVertex3f(right, bottom, zf); glVertex3f(left, bottom, zf); glVertex3f(left, top, zf);    glVertex3f(right, top, zf);
+    glVertex3f(left, bottom, zf); glVertex3f(left, bottom, zn);  glVertex3f(left, top, zn);    glVertex3f(left, top, zf);
+    glVertex3f(right, bottom, zn); glVertex3f(right, bottom, zf); glVertex3f(right, top, zf);  glVertex3f(right, top, zn);
+    glEnd();
+
+    glColor3f(1.0f, 0.94f, 0.54f);
+    glBegin(GL_LINES);
+    glVertex3f(player->x, player->y, player->z);
+    glVertex3f(player->x + player->look_x * 0.9f,
+               player->y + player->look_y * 0.9f,
+               player->z + player->look_z * 0.9f);
+    glEnd();
+}
+
+void render_remote_players(const MultiplayerRemotePlayer *players, int count) {
+    if (!players || count <= 0) return;
+    glDisable(GL_TEXTURE_2D);
+    for (int i = 0; i < count; i++) draw_remote_player(&players[i]);
+    glColor3f(1.0f, 1.0f, 1.0f);
 }

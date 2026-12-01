@@ -1,12 +1,16 @@
 #ifndef MULTIPLAYER_H
 #define MULTIPLAYER_H
 
-/* UDP-клиент многопользовательского режима (протокол и игровая логика).
- * Низкоуровневые операции с сокетами вынесены в network/sockg.*. */
+/* ------------------------------------------------------------------
+ * UDP-клиент многопользовательского режима и поиск серверов.
+ *
+ * Низкоуровневые операции с сокетами вынесены в network/sockg.*.
+ * Точная раскладка датаграмм описана в README.md.
+ * ------------------------------------------------------------------ */
 
+#include <stddef.h>
 #include <stdint.h>
 
-#include "network/browser.h"
 #include "network/sockg.h"
 
 #define MULTIPLAYER_DEFAULT_PORT        "27015"
@@ -27,6 +31,14 @@ typedef enum {
     MULTIPLAYER_TIMEOUT,
     MULTIPLAYER_ERROR
 } MultiplayerState;
+
+typedef struct {
+    uint8_t max_players;
+    uint8_t players;
+    uint32_t tick;
+    char name[MULTIPLAYER_NAME_MAX + 1];
+    char map[MULTIPLAYER_MAP_MAX + 1];
+} MultiplayerServerInfo;
 
 typedef struct {
     float x, y, z;
@@ -55,6 +67,30 @@ typedef struct {
     double next_players_request_at;
 } MultiplayerClient;
 
+typedef enum {
+    MULTIPLAYER_DISCOVERY_IDLE = 0,
+    MULTIPLAYER_DISCOVERY_SCANNING,
+    MULTIPLAYER_DISCOVERY_FINISHED,
+    MULTIPLAYER_DISCOVERY_ERROR
+} MultiplayerDiscoveryState;
+
+typedef struct {
+    char endpoint[MULTIPLAYER_ENDPOINT_MAX + 1];
+    MultiplayerServerInfo info;
+} MultiplayerServerEntry;
+
+typedef struct {
+    SockgSocket socket;
+    MultiplayerDiscoveryState state;
+    char status[SOCKG_STATUS_MAX];
+    char server_file[MULTIPLAYER_SERVER_FILE_MAX + 1];
+    double finish_at;
+    int phase;
+    int file_query_count;
+    MultiplayerServerEntry servers[MULTIPLAYER_MAX_SERVERS];
+    int server_count;
+} MultiplayerServerBrowser;
+
 void multiplayer_init(MultiplayerClient *client);
 int multiplayer_connect(MultiplayerClient *client, const char *endpoint, double now);
 void multiplayer_update(MultiplayerClient *client, double now);
@@ -69,5 +105,19 @@ const char *multiplayer_status(const MultiplayerClient *client);
 const MultiplayerServerInfo *multiplayer_server_info(const MultiplayerClient *client);
 const MultiplayerRemotePlayer *multiplayer_remote_players(const MultiplayerClient *client,
                                                            int *count);
+
+/* Строгий разбор пакета [1] (используется и клиентом, и браузером серверов). */
+int multiplayer_parse_info(const unsigned char *packet, size_t length,
+                           MultiplayerServerInfo *info);
+
+void multiplayer_server_browser_init(MultiplayerServerBrowser *browser);
+int multiplayer_server_browser_start(MultiplayerServerBrowser *browser,
+                                     const char *server_file, double now);
+void multiplayer_server_browser_update(MultiplayerServerBrowser *browser, double now);
+void multiplayer_server_browser_stop(MultiplayerServerBrowser *browser);
+const char *multiplayer_server_browser_status(const MultiplayerServerBrowser *browser);
+int multiplayer_server_browser_is_scanning(const MultiplayerServerBrowser *browser);
+const MultiplayerServerEntry *multiplayer_server_browser_entries(
+    const MultiplayerServerBrowser *browser, int *count);
 
 #endif /* MULTIPLAYER_H */
