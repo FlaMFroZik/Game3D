@@ -24,6 +24,13 @@ static void set_status(MultiplayerClient *client, const char *text) {
     snprintf(client->status, sizeof client->status, "%s", text);
 }
 
+static void record_ptt(MultiplayerClient *c, double sent_at, double now) {
+    if (sent_at <= 0.0 || now < sent_at) return;
+    double ms = (now - sent_at) * 1000.0;
+    if (ms < 1.0) ms = 1.0;
+    c->ptt_ms = ms;
+}
+
 static int send_packet(MultiplayerClient *client, const unsigned char *packet, size_t len) {
     if (!sockg_send(&client->socket, packet, len)) {
         set_status(client, "ОШИБКА ОТПРАВКИ UDP");
@@ -82,6 +89,7 @@ static void receive_info(MultiplayerClient *c, const unsigned char *pkt, size_t 
         c->state = MULTIPLAYER_ERROR;
         return;
     }
+    record_ptt(c, c->last_request_at, now);
     c->info = info;
     c->state = MULTIPLAYER_WAIT_JOIN;
     c->request_attempts = 0;
@@ -89,9 +97,10 @@ static void receive_info(MultiplayerClient *c, const unsigned char *pkt, size_t 
     send_join_request(c, now);
 }
 
-static void receive_join(MultiplayerClient *c, const unsigned char *pkt, size_t len) {
+static void receive_join(MultiplayerClient *c, const unsigned char *pkt, size_t len, double now) {
     if (len == 1) { c->state = MULTIPLAYER_FULL; set_status(c, "СЕРВЕР ПОЛОН"); return; }
     if (len != 5) { c->state = MULTIPLAYER_ERROR; set_status(c, "НЕВЕРНЫЙ ОТВЕТ [2] СЕРВЕРА"); return; }
+    record_ptt(c, c->last_request_at, now);
     c->player_id = sockg_read_u32_be(pkt + 1);
     c->joined = 1;
     c->state = MULTIPLAYER_READY;
@@ -99,9 +108,11 @@ static void receive_join(MultiplayerClient *c, const unsigned char *pkt, size_t 
     set_status(c, "ПОДКЛЮЧЕНО ПО UDP");
 }
 
-static void receive_visible_players(MultiplayerClient *c, const unsigned char *pkt, size_t len) {
+static void receive_visible_players(MultiplayerClient *c, const unsigned char *pkt, size_t len, double now) {
     size_t off = 1;
     int count = 0;
+    record_ptt(c, c->pending_players_at, now);
+    c->pending_players_at = 0.0;
     while (off < len) {
         if (len - off < 24) { set_status(c, "НЕВЕРНЫЙ ОТВЕТ [4] СЕРВЕРА"); return; }
         if (count >= MULTIPLAYER_MAX_REMOTE_PLAYERS) break;
@@ -186,10 +197,11 @@ static void request_model_chunk(MultiplayerClient *c, double now) {
 static void handle_packet(MultiplayerClient *c, const unsigned char *pkt, size_t len, double now) {
     if (len == 0) return;
     switch (pkt[0]) {
-        case MP_PACKET_INFO:    if (c->state == MULTIPLAYER_WAIT_INFO) receive_info(c, pkt, len, now); break;
-        case MP_PACKET_JOIN:    if (c->state == MULTIPLAYER_WAIT_JOIN) receive_join(c, pkt, len); break;
-        case MP_PACKET_MODEL:   receive_model(c, pkt, len); break;
-        case MP_PACKET_PLAYERS: if (c->joined) receive_visible_players(c, pkt, len); break;
+        case MP_PACKET_INFO:      if (c->state == MULTIPLAYER_WAIT_INFO) receive_info(c, pkt, len, now); break;
+        case MP_PACKET_JOIN:      if (c->state == MULTIPLAYER_WAIT_JOIN) receive_join(c, pkt, len, now); break;
+        case MP_PACKET_TRANSFORM: if (c->joined && len == 1) { record_ptt(c, c->pending_transform_at, now); c->pending_transform_at = 0.0; } break;
+        case MP_PACKET_PLAYERS:   if (c->joined) receive_visible_players(c, pkt, len, now); break;
+        case MP_PACKET_MODEL:     receive_model(c, pkt, len); break;
         default: break;
     }
 }
@@ -239,20 +251,25 @@ void multiplayer_update(MultiplayerClient *c, double now) {
 }
 
 void multiplayer_send_transform(MultiplayerClient *c, float x, float y, float z,
-                                float lx, float ly, float lz) {
+                                float lx, float ly, float lz, double now) {
     unsigned char pkt[29] = {MP_PACKET_TRANSFORM};
     if (!c->joined || !sockg_is_open(&c->socket)) return;
     sockg_write_u32_be(pkt + 1, c->player_id);
     sockg_write_f32_be(pkt + 5, x);   sockg_write_f32_be(pkt + 9, y);   sockg_write_f32_be(pkt + 13, z);
     sockg_write_f32_be(pkt + 17, lx); sockg_write_f32_be(pkt + 21, ly); sockg_write_f32_be(pkt + 25, lz);
-    (void)send_packet(c, pkt, sizeof pkt);
+    if (send_packet(c, pkt, sizeof pkt) && c->pending_transform_at <= 0.0) {
+        c->pending_transform_at = now;
+    }
 }
 
 void multiplayer_request_visible_players(MultiplayerClient *c, double now) {
     unsigned char pkt[5] = {MP_PACKET_PLAYERS};
     if (!c->joined || !sockg_is_open(&c->socket) || now < c->next_players_request_at) return;
     sockg_write_u32_be(pkt + 1, c->player_id);
-    if (send_packet(c, pkt, sizeof pkt)) c->next_players_request_at = now + MP_PLAYERS_POLL_SECONDS;
+    if (send_packet(c, pkt, sizeof pkt)) {
+        c->next_players_request_at = now + MP_PLAYERS_POLL_SECONDS;
+        if (c->pending_players_at <= 0.0) c->pending_players_at = now;
+    }
 }
 
 void multiplayer_disconnect(MultiplayerClient *c) {
@@ -261,12 +278,14 @@ void multiplayer_disconnect(MultiplayerClient *c) {
     sockg_close(&c->socket);
     reset_model_download(c);
     c->joined = 0; c->player_id = 0; c->remote_player_count = 0;
+    c->ptt_ms = 0.0; c->pending_transform_at = 0.0; c->pending_players_at = 0.0;
     memset(&c->info, 0, sizeof c->info);
     c->state = MULTIPLAYER_IDLE;
     set_status(c, "НЕ ПОДКЛЮЧЕНО");
 }
 
 int multiplayer_is_joined(const MultiplayerClient *c) { return c->joined; }
+double multiplayer_ptt_ms(const MultiplayerClient *c) { return c->ptt_ms; }
 const char *multiplayer_status(const MultiplayerClient *c) { return c->status; }
 const MultiplayerServerInfo *multiplayer_server_info(const MultiplayerClient *c) { return &c->info; }
 const MultiplayerRemotePlayer *multiplayer_remote_players(const MultiplayerClient *c, int *count) {

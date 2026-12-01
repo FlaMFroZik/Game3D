@@ -2,10 +2,15 @@
 #define PHYSICS_H
 
 /* ------------------------------------------------------------------
- * Физика игрока: перемещение, гравитация, прыжок и поворот камеры.
+ * Физика игрока и общая частота тиков клиента (TPS / PTT).
  * Модуль ничего не знает про GLFW и OpenGL: на вход идёт PlayerInput,
  * на выходе — обновлённое состояние игрока (Player).
  * ------------------------------------------------------------------ */
+
+#define CLIENT_DEFAULT_TPS 60.0    /* базовая частота тиков без сети, тиков/с */
+#define CLIENT_DEFAULT_PTT (1000.0 / CLIENT_DEFAULT_TPS)
+#define CLIENT_MIN_PTT_MS  1.0     /* нижняя граница PTT (<= 1000 TPS) */
+#define CLIENT_MAX_PTT_MS  200.0   /* верхняя граница PTT (>= 5 TPS для устойчивости физики) */
 
 #define PHYS_MOVE_SPEED  8.0f   /* скорость ходьбы, мировых единиц в секунду */
 #define PHYS_RUN_FACTOR  2.0f   /* во сколько раз бег быстрее ходьбы (Shift) */
@@ -35,14 +40,20 @@ typedef struct {
     int   run;       /* shift — ускорение */
 } PlayerInput;
 
+/* Сброс и пересчёт общего TPS клиента на тике по формуле TPS = 1000 / PTT. */
+void client_tick_reset(void);
+double client_tick_update(double ptt_ms);
+double client_tps(void);
+double client_ptt_ms(void);
+double client_tick_step(void);
+
 void phys_init(Player *p);
 
-/* Один шаг физики с фиксированным dt (в секундах). */
+/* Один шаг физики с текущим dt = 1 / TPS (в секундах). */
 void phys_update(Player *p, const PlayerInput *in, double dt);
 
 /* Поворот камеры на приращение углов (радианы): +d_yaw — вправо,
- * +d_pitch — вверх. Наклон ограничен PHYS_PITCH_LIMIT.
- * Вызывается из игрового цикла на смещение мыши за кадр. */
+ * +d_pitch — вверх. Наклон ограничен PHYS_PITCH_LIMIT. */
 void phys_look(Player *p, float d_yaw, float d_pitch);
 
 /* Единичный вектор взгляда камеры. */
