@@ -64,7 +64,8 @@ typedef struct {
 
     double last_request_at;
     int request_attempts;
-    double next_players_request_at;
+    double last_send_at;
+    double last_recv_at;
 
     double ptt_ms;
     double pending_transform_at;
