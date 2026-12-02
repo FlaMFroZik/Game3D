@@ -78,7 +78,6 @@ static void frame_playing(GameApp *app, double frame_time) {
 
     if (app->multiplayer_game) {
         multiplayer_update(&app->multiplayer, frame_time);
-        multiplayer_request_visible_players(&app->multiplayer, frame_time);
     }
 
     double delta = frame_time - app->last_time;
@@ -98,12 +97,14 @@ static void frame_playing(GameApp *app, double frame_time) {
         read_input(&in);
         phys_update(&app->player, &in, tick_dt);
         app->accumulator = (app->accumulator > tick_dt) ? (app->accumulator - tick_dt) : 0.0;
-        if (app->multiplayer_game) {
-            float lx, ly, lz;
-            phys_view_dir(&app->player, &lx, &ly, &lz);
-            multiplayer_send_transform(&app->multiplayer,
-                app->player.x, app->player.y, app->player.z, lx, ly, lz, frame_time);
-        }
+    }
+
+    if (app->multiplayer_game) {
+        float lx, ly, lz;
+        phys_view_dir(&app->player, &lx, &ly, &lz);
+        multiplayer_send_transform(&app->multiplayer,
+            app->player.x, app->player.y, app->player.z, lx, ly, lz, frame_time);
+        multiplayer_request_visible_players(&app->multiplayer, frame_time);
     }
 
     draw_world(&app->renderer, &app->window, &app->player);
