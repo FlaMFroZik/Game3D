@@ -33,6 +33,7 @@ static void record_ptt(MultiplayerClient *c, double sent_at, double now) {
     if (sent_at <= 0.0 || now < sent_at) return;
     const double ms = (now - sent_at) * 1000.0;
     c->ptt_ms = (ms < CLIENT_MIN_PTT_MS) ? CLIENT_MIN_PTT_MS : ms;
+    client_ping_push(c->ptt_ms);
 }
 
 static int send_packet(MultiplayerClient *client, const unsigned char *packet, size_t len) {
@@ -121,6 +122,7 @@ static void receive_visible_players(MultiplayerClient *c, const unsigned char *p
         if (pkt[off++] != 0) { set_status(c, "НЕВЕРНЫЙ РАЗДЕЛИТЕЛЬ [4]"); return; }
     }
     c->remote_player_count = count;
+    multiplayer_smooth_ingest(c, now);
 }
 
 static void reset_model_download(MultiplayerClient *c) {
@@ -275,6 +277,7 @@ void multiplayer_disconnect(MultiplayerClient *c) {
     if (c->joined && sockg_is_open(&c->socket)) (void)send_packet(c, pkt, sizeof pkt);
     sockg_close(&c->socket);
     reset_model_download(c);
+    multiplayer_smooth_reset(c);
     c->joined = 0; c->player_id = 0; c->remote_player_count = 0;
     c->last_send_at = c->last_recv_at = 0.0;
     c->ptt_ms = c->pending_transform_at = c->pending_players_at = 0.0;

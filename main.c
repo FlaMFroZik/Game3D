@@ -23,6 +23,7 @@ typedef struct {
     MultiplayerServerBrowser server_browser;
     ServerMenu server_menu;
     int multiplayer_game;
+    Player prev_player;
     Player player;
     double last_time;
     double accumulator;
@@ -76,9 +77,7 @@ static void frame_playing(GameApp *app, double frame_time) {
     phys_look(&app->player, (float)mouse_dx * PHYS_MOUSE_SENSITIVITY,
                             -(float)mouse_dy * PHYS_MOUSE_SENSITIVITY);
 
-    if (app->multiplayer_game) {
-        multiplayer_update(&app->multiplayer, frame_time);
-    }
+    if (app->multiplayer_game) multiplayer_update(&app->multiplayer, frame_time);
 
     double delta = frame_time - app->last_time;
     app->last_time = frame_time;
@@ -93,24 +92,30 @@ static void frame_playing(GameApp *app, double frame_time) {
         client_tick_update(current_ptt_ms(app));
         const double tick_dt = client_tick_step();
 
+        app->prev_player = app->player;
         PlayerInput in;
         read_input(&in);
         phys_update(&app->player, &in, tick_dt);
         app->accumulator = (app->accumulator > tick_dt) ? (app->accumulator - tick_dt) : 0.0;
     }
 
+    const double step = client_tick_step();
+    const Player view = phys_lerp_player(&app->prev_player, &app->player,
+                                         (step > 0.0) ? (app->accumulator / step) : 1.0);
+
     if (app->multiplayer_game) {
         float lx, ly, lz;
-        phys_view_dir(&app->player, &lx, &ly, &lz);
+        phys_view_dir(&view, &lx, &ly, &lz);
         multiplayer_send_transform(&app->multiplayer,
-            app->player.x, app->player.y, app->player.z, lx, ly, lz, frame_time);
+            view.x, view.y, view.z, lx, ly, lz, frame_time);
         multiplayer_request_visible_players(&app->multiplayer, frame_time);
     }
 
-    draw_world(&app->renderer, &app->window, &app->player);
+    draw_world(&app->renderer, &app->window, &view);
     if (app->multiplayer_game) {
         int count = 0;
-        const MultiplayerRemotePlayer *rem = multiplayer_remote_players(&app->multiplayer, &count);
+        const MultiplayerRemotePlayer *rem =
+            multiplayer_sample_remote_players(&app->multiplayer, frame_time, &count);
         render_remote_players(rem, count);
     }
 
@@ -131,10 +136,11 @@ static void frame_playing(GameApp *app, double frame_time) {
 
 static void start_game(GameApp *app, const char *chosen_map, int mp) {
     app->multiplayer_game = mp;
-    client_tick_reset();
-    if (mp) client_tick_update(multiplayer_ptt_ms(&app->multiplayer));
+    if (!mp) client_tick_reset();
+    else client_tick_update(multiplayer_ptt_ms(&app->multiplayer));
     load_world(chosen_map);
     phys_init(&app->player);
+    app->prev_player = app->player;
     app->accumulator = 0.0;
     app->last_time = win_time_seconds();
     win_mouse_capture(1);
@@ -152,6 +158,7 @@ static void apply_transition(GameApp *app, Screen next, const char *chosen_map) 
         client_tick_reset();
         win_reset_input();
     } else if (app->screen == SCREEN_PAUSE && next == SCREEN_PLAYING) {
+        app->prev_player = app->player;
         app->accumulator = 0.0;
         app->last_time = win_time_seconds();
         win_mouse_capture(1);
@@ -266,6 +273,7 @@ int main(void) {
     multiplayer_server_browser_init(&app.server_browser);
     client_tick_reset();
     phys_init(&app.player);
+    app.prev_player = app.player;
 
     app.last_time = win_time_seconds();
     fps_init(&app.fps, app.last_time);

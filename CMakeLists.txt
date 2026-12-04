@@ -30,6 +30,7 @@ set(GAME3D_SOURCES
     model/emf.c
     model/prefab.c
     network/browser.c
+    network/mp_smooth.c
     network/multiplayer.c
     network/sockg.c
     physics/coll.c

@@ -2,7 +2,8 @@
 #define MULTIPLAYER_H
 
 /* ------------------------------------------------------------------
- * UDP-клиент многопользовательского режима и поиск серверов.
+ * UDP-клиент многопользовательского режима, сглаживание (интерполяция /
+ * экстраполяция) удалённых игроков и поиск серверов.
  *
  * Низкоуровневые операции с сокетами вынесены в network/sockg.*.
  * Точная раскладка датаграмм описана в README.md.
@@ -46,6 +47,16 @@ typedef struct {
 } MultiplayerRemotePlayer;
 
 typedef struct {
+    int active;
+    int snapshots;
+    MultiplayerRemotePlayer prev;
+    MultiplayerRemotePlayer curr;
+    float vx, vy, vz;
+    double prev_time;
+    double curr_time;
+} MultiplayerSmoothTrack;
+
+typedef struct {
     SockgSocket socket;
     MultiplayerState state;
     int joined;
@@ -55,7 +66,10 @@ typedef struct {
 
     MultiplayerServerInfo info;
     MultiplayerRemotePlayer remote_players[MULTIPLAYER_MAX_REMOTE_PLAYERS];
+    MultiplayerRemotePlayer smooth_players[MULTIPLAYER_MAX_REMOTE_PLAYERS];
+    MultiplayerSmoothTrack  tracks[MULTIPLAYER_MAX_REMOTE_PLAYERS];
     int remote_player_count;
+    int smooth_player_count;
 
     unsigned char *model_data;
     uint32_t model_index, model_offset, model_size;
@@ -112,6 +126,12 @@ const char *multiplayer_status(const MultiplayerClient *client);
 const MultiplayerServerInfo *multiplayer_server_info(const MultiplayerClient *client);
 const MultiplayerRemotePlayer *multiplayer_remote_players(const MultiplayerClient *client,
                                                            int *count);
+
+/* Интерполяция и экстраполяция удалённых игроков на момент кадра now. */
+void multiplayer_smooth_reset(MultiplayerClient *client);
+void multiplayer_smooth_ingest(MultiplayerClient *client, double now);
+const MultiplayerRemotePlayer *multiplayer_sample_remote_players(
+    MultiplayerClient *client, double now, int *count);
 
 /* Строгий разбор пакета [1] (используется и клиентом, и браузером серверов). */
 int multiplayer_parse_info(const unsigned char *packet, size_t length,

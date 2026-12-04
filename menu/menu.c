@@ -31,9 +31,16 @@ void fps_update(FpsCounter *counter, double now) {
 }
 
 void fps_draw(const Ui *ui, const FpsCounter *counter) {
-    char text[64];
+    char text[96];
     const int tps = (int)(client_tps() + 0.5);
-    snprintf(text, sizeof text, "FPS: %d | TPS: %d", counter->value, tps);
+    const double ping = client_ping_ms();
+    if (ping > 0.0) {
+        snprintf(text, sizeof text, "FPS: %d | TPS: %d | PING: %d ms",
+                 counter->value, tps, (int)(ping + 0.5));
+    } else {
+        snprintf(text, sizeof text, "FPS: %d | TPS: %d | PING: -",
+                 counter->value, tps);
+    }
 
     const float s = ui->scale;
     const float pad_x = FPS_PANEL_PAD_X * s, pad_y = FPS_PANEL_PAD_Y * s;
