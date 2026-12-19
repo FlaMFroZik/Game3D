@@ -1,6 +1,6 @@
 /* menu/menu_multi.c — экран мультиплеера на BEUI. */
 #include "menu/screens.h"
-#include "beui.h"
+#include "render/beui.h"
 
 #include <stdio.h>
 #include <string.h>

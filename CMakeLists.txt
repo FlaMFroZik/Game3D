@@ -35,11 +35,12 @@ set(GAME3D_SOURCES
     network/sockg.c
     physics/coll.c
     physics/physics.c
+    render/2dui.c
+    render/beui.c
     render/font.c
     render/prim.c
     render/render.c
     render/texpool.c
-    render/ui.c
     render/window.c
 )
 
