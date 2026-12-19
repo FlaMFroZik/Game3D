@@ -26,6 +26,16 @@ static void *xcalloc(size_t n, size_t s)
     return p;
 }
 
+static char *xstrdup(const char *s)
+{
+    if(!s) s = "";
+    const size_t n = strlen(s) + 1;
+    char *p = xmalloc(n);
+    memcpy(p, s, n);
+    return p;
+}
+#define strdup xstrdup
+
 IObject **objects(void)      { return g_objects; }
 int       object_count(void) { return g_object_count; }
 
@@ -277,6 +287,19 @@ IObject **render_and_hit(int mx, int my, int *mouse_count)
 
     free(roots);
     return mouse;
+}
+
+void object_remove(IObject *o)
+{
+    if(!o) return;
+    for(int i = 0; i < g_object_count; i++){
+        if(g_objects[i] == o){
+            g_objects[i] = g_objects[g_object_count - 1];
+            g_object_count--;
+            break;
+        }
+    }
+    object_free(o);
 }
 
 /* ================= ввод из window.h ================= */

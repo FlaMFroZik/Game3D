@@ -17,10 +17,19 @@
 #define BEUI_H
 
 #include <stddef.h>
+#include "render/window.h"
 
 #define BEUI_MAX_DEPTH 256
 extern int g_screen_w;
 extern int g_screen_h;
+extern float g_ui_scale;
+
+struct Font;
+
+void  beui_frame_begin(const struct Font *font, int width, int height);
+void  beui_frame_end(void);
+float beui_text_width(const char *text, int font_size);
+float beui_text_height(int font_size);
 
 /* ================= типы ================= */
 
@@ -84,17 +93,15 @@ IObject **render_and_hit(int mx, int my, int *mouse_count);
 
 /* ================= ввод из window.h ================= */
 
-/* Неполный тип, чтобы не тянуть window.h в beui.h. */
-struct WinWindow;
-
 /* Обрабатывает ввод текущего кадра: берёт пиксели из win_pointer_pixels,
  * вызывает render_and_hit, проверяет win_mouse_clicked(0).
  * Возвращает объект, по которому кликнули (mouse[0], если это BUTTON/TEXTFIELD),
  * и отдаёт mouse наружу (вызывающий free(mouse)). */
-IObject *beui_input(struct WinWindow *w, int *mouse_count, IObject ***mouse_out);
+IObject *beui_input(WinWindow *w, int *mouse_count, IObject ***mouse_out);
 
 /* ================= освобождение ================= */
 
+void object_remove(IObject *o);
 void object_free(IObject *o);
 void free_all(void);
 

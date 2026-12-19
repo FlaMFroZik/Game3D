@@ -5,7 +5,7 @@
 
 #include <stddef.h>
 
-#include "beui.h"
+#include "render/beui.h"
 #include "map/list.h"
 #include "network/multiplayer.h"
 #include "render/window.h"

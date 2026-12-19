@@ -3,16 +3,73 @@
 #include "map/list.h"
 #include "menu/screens.h"
 #include "physics/physics.h"
+#include "render/beui.h"
 
 #define FPS_UPDATE_INTERVAL 0.5
 #define FPS_PANEL_MARGIN    10.0f
 #define FPS_PANEL_PAD_X      8.0f
 #define FPS_PANEL_PAD_Y      4.0f
-#define FPS_TEXT_SCALE       0.85f
+
+#define COL_PANEL        0x1E1E24
+#define COL_PANEL_EDGE   0x4A4A55
+#define COL_TEXT         0xE6E6E6
+#define COL_TEXT_DIM     0x8A8A96
+#define COL_BUTTON       0x2A2A33
+#define COL_BUTTON_HOVER 0x3A3A46
+#define COL_BUTTON_EDGE  0x5A5A66
+#define COL_DANGER       0x8A2A2A
+#define COL_DANGER_HOVER 0xA83838
+
+#define FS_TITLE  28
+#define FS_HEAD   20
+#define FS_BODY   14
+#define FS_SMALL  12
 
 #define FONT_DIR         "assets/fonts"
 #define FONT_FILE        "DejaVuSans.ttf"
 #define SERVER_LIST_FILE "servers.txt"
+
+static void draw_frame(int x, int y, int w, int h, int edge, int color) {
+    draw_rect(x, y, w, edge, color);
+    draw_rect(x, y + h - edge, w, edge, color);
+    draw_rect(x, y, edge, h, color);
+    draw_rect(x + w - edge, y, edge, h, color);
+}
+
+static void centered(int w, int h, int *out_x, int *out_y) {
+    *out_x = (g_screen_w - w) / 2;
+    *out_y = (g_screen_h - h) / 2;
+}
+
+static int hit(int mx, int my, int x, int y, int w, int h) {
+    return mx >= x && mx < x + w && my >= y && my < y + h;
+}
+
+static int draw_button(int mx, int my, int clicked,
+                       int x, int y, int w, int h,
+                       const char *text, int danger) {
+    const int hovered = hit(mx, my, x, y, w, h);
+    const int bg = danger
+        ? (hovered ? COL_DANGER_HOVER : COL_DANGER)
+        : (hovered ? COL_BUTTON_HOVER : COL_BUTTON);
+    const int edge = (g_ui_scale > 1.5f) ? 2 : 1;
+
+    draw_rect(x, y, w, h, bg);
+    draw_frame(x, y, w, h, edge, COL_BUTTON_EDGE);
+
+    const int tw = (int)beui_text_width(text, FS_BODY);
+    const int th = (int)beui_text_height(FS_BODY);
+    draw_text(x + (w - tw) / 2, y + (h - th) / 2, text, COL_TEXT, FS_BODY);
+
+    return hovered && clicked;
+}
+
+static void draw_text_centered(int x, int y, int w, int h,
+                               const char *text, int color, int font_size) {
+    const int tw = (int)beui_text_width(text, font_size);
+    const int th = (int)beui_text_height(font_size);
+    draw_text(x + (w - tw) / 2, y + (h - th) / 2, text, color, font_size);
+}
 
 void fps_init(FpsCounter *counter, double now) {
     counter->sample_start = now;
@@ -30,7 +87,7 @@ void fps_update(FpsCounter *counter, double now) {
     }
 }
 
-void fps_draw(const Ui *ui, const FpsCounter *counter) {
+void fps_draw(const FpsCounter *counter) {
     char text[96];
     const int tps = (int)(client_tps() + 0.5);
     const double ping = client_ping_ms();
@@ -42,16 +99,19 @@ void fps_draw(const Ui *ui, const FpsCounter *counter) {
                  counter->value, tps);
     }
 
-    const float s = ui->scale;
-    const float pad_x = FPS_PANEL_PAD_X * s, pad_y = FPS_PANEL_PAD_Y * s;
-    const float panel_w = ui_text_width(ui, text, FPS_TEXT_SCALE) + 2.0f * pad_x;
-    const float panel_h = ui_text_height(ui, FPS_TEXT_SCALE) + 2.0f * pad_y;
-    const float margin = FPS_PANEL_MARGIN * s;
-    const UiRect panel = ui_rect((float)ui->width - margin - panel_w, margin, panel_w, panel_h);
+    const float s = g_ui_scale;
+    const int pad_x = (int)(FPS_PANEL_PAD_X * s);
+    const int pad_y = (int)(FPS_PANEL_PAD_Y * s);
+    const int panel_w = (int)beui_text_width(text, FS_SMALL) + 2 * pad_x;
+    const int panel_h = (int)beui_text_height(FS_SMALL) + 2 * pad_y;
+    const int margin = (int)(FPS_PANEL_MARGIN * s);
+    const int px = g_screen_w - margin - panel_w;
+    const int py = margin;
+    const int edge = (s > 1.5f) ? 2 : 1;
 
-    ui_fill(panel, UI_COLOR_PANEL);
-    ui_border(panel, MENU_EDGE(s), UI_COLOR_PANEL_EDGE);
-    ui_label(ui, panel.x + pad_x, panel.y + pad_y, FPS_TEXT_SCALE, UI_COLOR_TEXT, text);
+    draw_rect(px, py, panel_w, panel_h, COL_PANEL);
+    draw_frame(px, py, panel_w, panel_h, edge, COL_PANEL_EDGE);
+    draw_text(px + pad_x, py + pad_y, text, COL_TEXT, FS_SMALL);
 }
 
 static int file_exists(const char *path) {
@@ -79,64 +139,71 @@ void app_server_list_path(char *out, size_t out_size) {
     snprintf(out, out_size, "%s", SERVER_LIST_FILE);
 }
 
-void menu_frame_begin(Ui *ui, const WinWindow *window, const Font *font) {
-    int width, height;
-    win_size(window, &width, &height);
+Screen menu_draw_main(WinWindow *w) {
+    int mx = 0, my = 0;
+    win_pointer_pixels(w, &mx, &my);
+    const int clicked = win_mouse_clicked(0);
 
-    ui_frame_begin(ui, font, width, height);
-    win_pointer_pixels(window, &ui->pointer_x, &ui->pointer_y);
-    ui->clicked = win_mouse_clicked(0);
-    ui->wheel = (float)win_scroll_delta();
-}
+    const float s = g_ui_scale;
+    const int pw = (int)(MENU_PANEL_W * s);
+    const int ph = (int)(MENU_MAIN_PANEL_H * s);
+    const int pad = (int)(MENU_PANEL_PAD * s);
+    const int edge = (s > 1.5f) ? 2 : 1;
+    int px, py;
+    centered(pw, ph, &px, &py);
 
-Screen menu_draw_main(Ui *ui) {
-    const float s = ui->scale;
-    const UiRect panel = ui_centered(ui, MENU_PANEL_W * s, MENU_MAIN_PANEL_H * s);
+    draw_rect(px, py, pw, ph, COL_PANEL);
+    draw_frame(px, py, pw, ph, edge, COL_PANEL_EDGE);
+    draw_text_centered(px, py + pad, pw, (int)(40.0f * s), "GAME3D", COL_TEXT, FS_TITLE);
 
-    ui_fill(panel, UI_COLOR_PANEL);
-    ui_border(panel, MENU_EDGE(s), UI_COLOR_PANEL_EDGE);
-    ui_label_in(ui, ui_rect(panel.x, panel.y + MENU_PANEL_PAD * s, panel.w, 40.0f * s),
-                MENU_TITLE_SCALE, UI_COLOR_TEXT, "GAME3D");
+    const int bw = pw - 2 * pad;
+    const int bx = px + pad;
+    const int bh = (int)(MENU_BUTTON_H * s);
+    const int step = (int)((MENU_BUTTON_H + MENU_BUTTON_GAP) * s);
+    int y = py + (int)(86.0f * s);
 
-    const float bw = panel.w - 2.0f * MENU_PANEL_PAD * s;
-    const float bx = panel.x + MENU_PANEL_PAD * s;
-    float y = panel.y + 86.0f * s;
-
-    if (ui_button(ui, ui_rect(bx, y, bw, MENU_BUTTON_H * s),
-                  "Однопользовательская игра", UI_BUTTON_DEFAULT)) return SCREEN_MAP_LIST;
-    y += (MENU_BUTTON_H + MENU_BUTTON_GAP) * s;
-    if (ui_button(ui, ui_rect(bx, y, bw, MENU_BUTTON_H * s),
-                  "Многопользовательская игра", UI_BUTTON_DEFAULT)) return SCREEN_MULTIPLAYER;
-    y += (MENU_BUTTON_H + MENU_BUTTON_GAP) * s;
-    if (ui_button(ui, ui_rect(bx, y, bw, MENU_BUTTON_H * s),
-                  "ВЫЙТИ", UI_BUTTON_DANGER)) return SCREEN_QUIT;
+    if (draw_button(mx, my, clicked, bx, y, bw, bh, "Однопользовательская игра", 0))
+        return SCREEN_MAP_LIST;
+    y += step;
+    if (draw_button(mx, my, clicked, bx, y, bw, bh, "Многопользовательская игра", 0))
+        return SCREEN_MULTIPLAYER;
+    y += step;
+    if (draw_button(mx, my, clicked, bx, y, bw, bh, "ВЫЙТИ", 1))
+        return SCREEN_QUIT;
 
     return SCREEN_MAIN_MENU;
 }
 
-Screen menu_draw_pause(Ui *ui) {
-    const float s = ui->scale;
-    const UiRect panel = ui_centered(ui, MENU_PANEL_W * s, MENU_PAUSE_PANEL_H * s);
+Screen menu_draw_pause(WinWindow *w) {
+    int mx = 0, my = 0;
+    win_pointer_pixels(w, &mx, &my);
+    const int clicked = win_mouse_clicked(0);
 
-    ui_fill(panel, UI_COLOR_PANEL);
-    ui_border(panel, MENU_EDGE(s), UI_COLOR_PANEL_EDGE);
-    ui_label_in(ui, ui_rect(panel.x, panel.y + MENU_PANEL_PAD * s, panel.w, 32.0f * s),
-                MENU_HEAD_SCALE, UI_COLOR_TEXT, "ПАУЗА");
+    const float s = g_ui_scale;
+    const int pw = (int)(MENU_PANEL_W * s);
+    const int ph = (int)(MENU_PAUSE_PANEL_H * s);
+    const int pad = (int)(MENU_PANEL_PAD * s);
+    const int edge = (s > 1.5f) ? 2 : 1;
+    int px, py;
+    centered(pw, ph, &px, &py);
 
-    const float bw = panel.w - 2.0f * MENU_PANEL_PAD * s;
-    const float bx = panel.x + MENU_PANEL_PAD * s;
-    const float top_y = panel.y + 90.0f * s;
-    const float bottom_y = panel.y + panel.h - MENU_PANEL_PAD * s - MENU_BUTTON_H * s;
+    draw_rect(px, py, pw, ph, COL_PANEL);
+    draw_frame(px, py, pw, ph, edge, COL_PANEL_EDGE);
+    draw_text_centered(px, py + pad, pw, (int)(32.0f * s), "ПАУЗА", COL_TEXT, FS_HEAD);
 
-    if (ui_button(ui, ui_rect(bx, top_y, bw, MENU_BUTTON_H * s),
-                  "ЗАКРЫТЬ МЕНЮ", UI_BUTTON_DEFAULT)) return SCREEN_PLAYING;
-    if (ui_button(ui, ui_rect(bx, bottom_y, bw, MENU_BUTTON_H * s),
-                  "ВЫЙТИ", UI_BUTTON_DANGER)) return SCREEN_MAIN_MENU;
+    const int bw = pw - 2 * pad;
+    const int bx = px + pad;
+    const int bh = (int)(MENU_BUTTON_H * s);
+    const int top_y = py + (int)(90.0f * s);
+    const int bottom_y = py + ph - pad - bh;
+
+    if (draw_button(mx, my, clicked, bx, top_y, bw, bh, "ЗАКРЫТЬ МЕНЮ", 0))
+        return SCREEN_PLAYING;
+    if (draw_button(mx, my, clicked, bx, bottom_y, bw, bh, "ВЫЙТИ", 1))
+        return SCREEN_MAIN_MENU;
 
     return SCREEN_PAUSE;
 }
-
-static float smaller(float a, float b) { return (a < b) ? a : b; }
 
 static int clamp_scroll(int scroll, int total, int visible) {
     if (scroll < 0) scroll = 0;
@@ -145,37 +212,52 @@ static int clamp_scroll(int scroll, int total, int visible) {
     return scroll;
 }
 
-Screen menu_draw_map_list(Ui *ui, MapMenu *menu, char *out, size_t out_size) {
-    const float s = ui->scale, pad = MENU_PANEL_PAD * s;
-    const float panel_h = smaller(MAP_PANEL_MAX_H * s, (float)ui->height - MAP_PANEL_MARGIN * s);
-    const UiRect panel = ui_centered(ui, MAP_PANEL_W * s, panel_h);
+Screen menu_draw_map_list(WinWindow *w, MapMenu *menu, char *out, size_t out_size) {
+    int mx = 0, my = 0;
+    win_pointer_pixels(w, &mx, &my);
+    const int clicked = win_mouse_clicked(0);
+    const int wheel = (int)win_scroll_delta();
 
-    ui_fill(panel, UI_COLOR_PANEL);
-    ui_border(panel, MENU_EDGE(s), UI_COLOR_PANEL_EDGE);
-    ui_label(ui, panel.x + pad, panel.y + pad, MENU_HEAD_SCALE, UI_COLOR_TEXT, "ВЫБОР КАРТЫ");
+    const float s = g_ui_scale;
+    const int pad = (int)(MENU_PANEL_PAD * s);
+    const int pw = (int)(MAP_PANEL_W * s);
+    int ph = (int)(MAP_PANEL_MAX_H * s);
+    const int max_h = g_screen_h - (int)(MAP_PANEL_MARGIN * s);
+    if (ph > max_h) ph = max_h;
+    const int edge = (s > 1.5f) ? 2 : 1;
 
-    const float close_size = MAP_CLOSE_SIZE * s;
-    const UiRect close = ui_rect(panel.x + panel.w - pad - close_size, panel.y + pad, close_size, close_size);
-    if (ui_button(ui, close, "X", UI_BUTTON_DEFAULT)) return SCREEN_MAIN_MENU;
+    int px, py;
+    centered(pw, ph, &px, &py);
+
+    draw_rect(px, py, pw, ph, COL_PANEL);
+    draw_frame(px, py, pw, ph, edge, COL_PANEL_EDGE);
+    draw_text(px + pad, py + pad, "ВЫБОР КАРТЫ", COL_TEXT, FS_HEAD);
+
+    const int close_size = (int)(MAP_CLOSE_SIZE * s);
+    if (draw_button(mx, my, clicked, px + pw - pad - close_size, py + pad,
+                    close_size, close_size, "X", 0)) {
+        return SCREEN_MAIN_MENU;
+    }
 
     const int rows = menu->maps.count + 1;
-    const float row_h = MAP_ROW_H * s;
-    const float list_top = panel.y + MAP_HEAD_H * s;
-    const float list_bottom = panel.y + panel_h - pad;
+    const int row_h = (int)(MAP_ROW_H * s);
+    const int list_top = py + (int)(MAP_HEAD_H * s);
+    const int list_bottom = py + ph - pad;
 
-    int visible = (int)((list_bottom - list_top) / row_h);
+    int visible = (row_h > 0) ? ((list_bottom - list_top) / row_h) : 1;
     if (visible < 1) visible = 1;
     if (visible > rows) visible = rows;
 
     menu->scroll = clamp_scroll(menu->scroll, rows, visible);
-    menu->scroll = clamp_scroll(menu->scroll - (int)ui->wheel, rows, visible);
+    menu->scroll = clamp_scroll(menu->scroll - wheel, rows, visible);
 
     for (int i = 0; i < visible; i++) {
         const int row = menu->scroll + i;
-        const UiRect item = ui_rect(panel.x + pad, list_top + (float)i * row_h,
-                                    panel.w - 2.0f * pad, row_h - 4.0f * s);
         const char *label = (row == 0) ? "БЕЗ КАРТЫ" : menu->maps.names[row - 1];
-        if (ui_button(ui, item, label, UI_BUTTON_DEFAULT)) {
+        if (draw_button(mx, my, clicked,
+                        px + pad, list_top + i * row_h,
+                        pw - 2 * pad, row_h - (int)(4.0f * s),
+                        label, 0)) {
             if (row == 0) out[0] = '\0';
             else map_list_path(&menu->maps, row - 1, out, out_size);
             return SCREEN_PLAYING;
@@ -183,11 +265,11 @@ Screen menu_draw_map_list(Ui *ui, MapMenu *menu, char *out, size_t out_size) {
     }
 
     if (menu->maps.count == 0) {
-        ui_label(ui, panel.x + pad, list_top + row_h + 8.0f * s, 0.9f,
-                 UI_COLOR_TEXT_DIM, "РЯДОМ С ИГРОЙ НЕТ ФАЙЛОВ .TFM");
+        draw_text(px + pad, list_top + row_h + (int)(8.0f * s),
+                  "РЯДОМ С ИГРОЙ НЕТ ФАЙЛОВ .TFM", COL_TEXT_DIM, FS_SMALL);
     } else if (rows > visible) {
-        ui_label(ui, panel.x + pad, list_bottom + 2.0f * s, 0.8f,
-                 UI_COLOR_TEXT_DIM, MAP_LIST_SCROLL_HINT);
+        draw_text(px + pad, list_bottom + (int)(2.0f * s),
+                  MAP_LIST_SCROLL_HINT, COL_TEXT_DIM, FS_SMALL);
     }
     return SCREEN_MAP_LIST;
 }

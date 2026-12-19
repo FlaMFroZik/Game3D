@@ -6,6 +6,7 @@
 #include "menu/screens.h"
 #include "model/prefab.h"
 #include "physics/physics.h"
+#include "render/font.h"
 #include "render/render.h"
 
 #define WINDOW_WIDTH    800
@@ -127,10 +128,9 @@ static void frame_playing(GameApp *app, double frame_time) {
 
     int w, h;
     win_size(&app->window, &w, &h);
-    Ui hud;
-    ui_frame_begin(&hud, app->font, w, h);
-    fps_draw(&hud, &app->fps);
-    ui_frame_end();
+    beui_frame_begin(app->font, w, h);
+    fps_draw(&app->fps);
+    beui_frame_end();
     win_swap(&app->window);
 }
 
@@ -197,13 +197,14 @@ static void frame_menu(GameApp *app, double frame_time) {
     if (app->screen == SCREEN_PAUSE) draw_world(&app->renderer, &app->window, &app->player);
     else draw_sky(&app->renderer, &app->window);
 
-    Ui ui;
-    menu_frame_begin(&ui, &app->window, app->font);
+    int w, h;
+    win_size(&app->window, &w, &h);
+    beui_frame_begin(app->font, w, h);
     Screen next = app->screen;
     char chosen_map[MAP_LIST_PATH_MAX] = {0};
 
     if (app->screen == SCREEN_MAIN_MENU) {
-        next = menu_draw_main(&ui);
+        next = menu_draw_main(&app->window);
         if (next == SCREEN_MAP_LIST) {
             map_list_scan(&app->map_menu.maps, map_list_game_dir());
             app->map_menu.scroll = 0;
@@ -212,11 +213,11 @@ static void frame_menu(GameApp *app, double frame_time) {
             (void)multiplayer_server_browser_start(&app->server_browser, app->server_file, frame_time);
         }
     } else if (app->screen == SCREEN_MAP_LIST) {
-        next = menu_draw_map_list(&ui, &app->map_menu, chosen_map, sizeof chosen_map);
+        next = menu_draw_map_list(&app->window, &app->map_menu, chosen_map, sizeof chosen_map);
     } else if (app->screen == SCREEN_MULTIPLAYER) {
         multiplayer_server_browser_update(&app->server_browser, frame_time);
         multiplayer_update(&app->multiplayer, frame_time);
-        next = menu_draw_multiplayer(&ui, &app->multiplayer, &app->server_browser,
+        next = menu_draw_multiplayer(&app->window, &app->multiplayer, &app->server_browser,
                                      &app->server_menu, app->server_file, frame_time);
         if (multiplayer_is_joined(&app->multiplayer)) {
             const MultiplayerServerInfo *info = multiplayer_server_info(&app->multiplayer);
@@ -225,11 +226,11 @@ static void frame_menu(GameApp *app, double frame_time) {
             next = SCREEN_PLAYING;
         }
     } else if (app->screen == SCREEN_PAUSE) {
-        next = menu_draw_pause(&ui);
+        next = menu_draw_pause(&app->window);
     }
 
-    fps_draw(&ui, &app->fps);
-    ui_frame_end();
+    fps_draw(&app->fps);
+    beui_frame_end();
     win_swap(&app->window);
 
     apply_transition(app, next, chosen_map);
