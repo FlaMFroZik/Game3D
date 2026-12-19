@@ -1,14 +1,13 @@
 #ifndef MENU_SCREENS_H
 #define MENU_SCREENS_H
 
-/* Экраны меню, размеры панелей, счётчик FPS и состояния списков. */
+/* Экраны меню на BEUI, размеры панелей, счётчик FPS и состояния списков. */
 
 #include <stddef.h>
 
+#include "beui.h"
 #include "map/list.h"
 #include "network/multiplayer.h"
-#include "render/font.h"
-#include "render/ui.h"
 #include "render/window.h"
 
 typedef enum {
@@ -20,6 +19,7 @@ typedef enum {
     SCREEN_QUIT
 } Screen;
 
+/* Размеры (в «логических» пикселях; умножаются на g_ui_scale в menu_multi.c). */
 #define FONT_PIXEL_SIZE     32.0f
 #define MENU_PANEL_W        540.0f
 #define MENU_PANEL_PAD       24.0f
@@ -59,19 +59,24 @@ typedef struct {
     int scroll;
     int direct_open;
     char direct_endpoint[MULTIPLAYER_ENDPOINT_MAX + 1];
+    IObject *direct_close;   /* кнопка «X» в модалке */
+    IObject *direct_join;    /* кнопка «ЗАЙТИ» в модалке */
 } ServerMenu;
 
+/* FPS — общий для всех экранов. */
 void fps_init(FpsCounter *counter, double now);
 void fps_update(FpsCounter *counter, double now);
-void fps_draw(const Ui *ui, const FpsCounter *counter);
+void fps_draw(const FpsCounter *counter);
+
+/* Пути/шрифты — общие. */
 const char *app_find_font(char *out, size_t out_size);
 void app_server_list_path(char *out, size_t out_size);
 
-void menu_frame_begin(Ui *ui, const WinWindow *window, const Font *font);
-Screen menu_draw_main(Ui *ui);
-Screen menu_draw_pause(Ui *ui);
-Screen menu_draw_map_list(Ui *ui, MapMenu *menu, char *out, size_t out_size);
-Screen menu_draw_multiplayer(Ui *ui, MultiplayerClient *client,
+/* Экраны. */
+Screen menu_draw_main(WinWindow *w);
+Screen menu_draw_pause(WinWindow *w);
+Screen menu_draw_map_list(WinWindow *w, MapMenu *menu, char *out, size_t out_size);
+Screen menu_draw_multiplayer(WinWindow *w, MultiplayerClient *client,
                              MultiplayerServerBrowser *browser,
                              ServerMenu *menu, const char *server_file, double now);
 
